@@ -162,6 +162,7 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .yearnav button{background:#fff;border:0;border-radius:12px;width:40px;height:40px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;color:#2f4a6b;box-shadow:0 2px 8px rgba(40,90,150,.10)}
 .yearnav button:disabled{opacity:.35;cursor:default}
+.ych{min-height:262px}
 .yearnav .ic{width:24px;height:24px}
 .flip{transform:scaleX(-1)}
 .sum{font-size:14px;margin-top:2px}
@@ -179,6 +180,7 @@ class CalorePanel extends HTMLElement {
     this._charts = {};
     this._month = {};
     this._years = {};
+    this._myears = {};
     this._year = new Date().getFullYear();
     this._sig = "";
     this._demo = new URLSearchParams(window.location.search).has("demo");
@@ -321,65 +323,81 @@ class CalorePanel extends HTMLElement {
   }
 
   // ---- grafici (statistiche a lungo termine di Home Assistant)
+  // energia delle ultime 24 ore, un valore per ora
   async _loadCharts(m) {
     const slot = (this._charts[m.id] = this._charts[m.id] || {});
     if (slot.loading || (slot.at && Date.now() - slot.at < 300000)) return;
     slot.loading = true;
     try {
       const now = new Date();
-      const months = [];
-      for (let k = 11; k >= 0; k--) months.push(new Date(now.getFullYear(), now.getMonth() - k, 1));
-      const key = (d) => `${d.getFullYear()}-${d.getMonth()}`;
-      // ultime 24 ore, un valore per ora
       const hours = [];
       const h0 = new Date(now); h0.setMinutes(0, 0, 0);
       for (let k = 23; k >= 0; k--) hours.push(new Date(h0.getTime() - k * 3600000));
       const hkey = (d) => Math.floor(d.getTime() / 3600000);
-      const monthly = { heat: {}, cool: {}, hot: {}, cold: {} };
       const hourly = { heat: {}, cool: {} };
       if (this._demo) {
-        const dm = {
-          heat: [560, 610, 520, 380, 150, 20, 0, 0, 0, 90, 340, 250],
-          cool: [0, 0, 0, 0, 40, 210, 330, 300, 120, 0, 0, 0],
-          hot: [2.1, 2.0, 2.2, 1.9, 1.7, 1.4, 1.2, 1.0, 1.5, 1.8, 2.0, 1.6],
-          cold: [4.3, 4.1, 4.4, 4.2, 4.6, 5.2, 5.8, 4.9, 4.5, 4.2, 4.1, 3.3],
-        };
-        months.forEach((d, i) => Object.keys(dm).forEach((k) => { monthly[k][key(d)] = dm[k][i]; }));
         hours.forEach((d) => {
           const hr = d.getHours();
           const bump = (c0, w, a) => a * Math.exp(-((hr - c0) ** 2) / (2 * w * w));
           hourly.heat[hkey(d)] = 0.5 + bump(7, 1.5, 3.5) + bump(19, 2, 4.2);
         });
       } else if (this._hass) {
-        const ids = { heat: this._entity(m, "energy"), cool: this._entity(m, "cooling"),
-          hot: this._entity(m, "water_hot"), cold: this._entity(m, "water_cold") };
-        const call = (statistic_ids, start, period) => this._hass.callWS({
-          type: "recorder/statistics_during_period", start_time: start.toISOString(),
-          statistic_ids: statistic_ids.filter(Boolean), period, types: ["change"],
-          units: { energy: "kWh", volume: "m³" },
+        const ids = { heat: this._entity(m, "energy"), cool: this._entity(m, "cooling") };
+        const res = await this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: hours[0].toISOString(),
+          statistic_ids: Object.values(ids).filter(Boolean), period: "hour", types: ["change"],
+          units: { energy: "kWh" },
         });
-        const [mon, hrs] = await Promise.all([
-          call(Object.values(ids), months[0], "month"),
-          call([ids.heat, ids.cool], hours[0], "hour"),
-        ]);
-        const fill = (rows, out, k) =>
-          (rows || []).forEach((r) => { out[k(new Date(r.start))] = Math.max(0, r.change || 0); });
-        for (const name of Object.keys(ids)) if (ids[name]) fill(mon[ids[name]], monthly[name], key);
-        for (const name of ["heat", "cool"]) if (ids[name]) fill(hrs[ids[name]], hourly[name], hkey);
+        for (const name of Object.keys(ids)) {
+          for (const r of (ids[name] && res[ids[name]]) || []) {
+            hourly[name][hkey(new Date(r.start))] = Math.max(0, r.change || 0);
+          }
+        }
       }
-      const pick = (map, list, k) => list.map((d) => map[k(d)] || 0);
-      slot.data = {
-        months, hours,
-        heat: pick(monthly.heat, months, key), cool: pick(monthly.cool, months, key),
-        hot: pick(monthly.hot, months, key), cold: pick(monthly.cold, months, key),
-        hourHeat: pick(hourly.heat, hours, hkey), hourCool: pick(hourly.cool, hours, hkey),
-      };
+      const pick = (map) => hours.map((d) => map[hkey(d)] || 0);
+      slot.data = { hours, hourHeat: pick(hourly.heat), hourCool: pick(hourly.cool) };
       slot.at = Date.now();
     } catch (err) {
       console.error("calore-panel: statistiche non disponibili", err);
       slot.at = Date.now() - 240000; // riprova tra un minuto
     } finally {
       slot.loading = false;
+      this._update(true);
+    }
+  }
+
+  // consumi mese per mese di un anno, per un solo contatore
+  async _loadMeterYear(m, year) {
+    const id = `${m.id}|${year}`;
+    const s = (this._myears[id] = this._myears[id] || {});
+    const current = year === new Date().getFullYear();
+    if (s.loading || (s.at && (!current || Date.now() - s.at < 600000))) return;
+    s.loading = true;
+    try {
+      const out = { heat: Array(12).fill(0), cool: Array(12).fill(0), hot: Array(12).fill(0), cold: Array(12).fill(0) };
+      if (this._demo) {
+        out.heat = [610, 520, 380, 150, 20, 0, 0, 0, 0, 90, 340, 250];
+        out.cool = [0, 0, 0, 0, 40, 210, 330, 300, 120, 0, 0, 0];
+        out.hot = [2.1, 2.0, 2.2, 1.9, 1.7, 1.4, 1.2, 1.0, 1.5, 1.8, 2.0, 1.6];
+        out.cold = [4.3, 4.1, 4.4, 4.2, 4.6, 5.2, 5.8, 4.9, 4.5, 4.2, 4.1, 3.3];
+      } else {
+        const map = { energy: "heat", cooling: "cool", water_hot: "hot", water_cold: "cold" };
+        const pairs = Object.keys(map).map((k) => [this._entity(m, k), map[k]]).filter(([e]) => e);
+        const res = await this._stats(pairs.map(([e]) => e), new Date(year, 0, 1), new Date(year + 1, 0, 1));
+        for (const [e, series] of pairs) {
+          for (const r of res[e] || []) {
+            const d = new Date(r.start);
+            if (d.getFullYear() === year) out[series][d.getMonth()] += Math.max(0, r.change || 0);
+          }
+        }
+      }
+      s.data = out;
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: consumi annuali del contatore non disponibili", err);
+      s.at = Date.now() - 540000;
+    } finally {
+      s.loading = false;
       this._update(true);
     }
   }
@@ -641,8 +659,11 @@ class CalorePanel extends HTMLElement {
   }
 
   _detail(m, now) {
+    const year = this._year, thisYear = now.getFullYear();
     this._loadCharts(m);
     this._loadMonth();
+    this._loadMeterYear(m, year);
+    const yd = (this._myears[`${m.id}|${year}`] || {}).data;
     const date = cap(now.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
     const time = now.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
     const online = this._online(m);
@@ -667,7 +688,6 @@ class CalorePanel extends HTMLElement {
     const heatS = { name: "Riscaldamento", color: "#fb923c" }, coolS = { name: "Raffrescamento", color: "#2b8cf0" };
     const energySeries = (heat, cool) => hasCool
       ? [{ ...heatS, values: heat }, { ...coolS, values: cool }] : [{ ...heatS, values: heat }];
-    const monthLabels = data ? data.months.map((d) => MONTHS[d.getMonth()]) : [];
     const hourLabels = data ? data.hours.map((d) => (d.getHours() % 4 ? "" : String(d.getHours()).padStart(2, "0"))) : [];
     const wait = `<div class="empty">Caricamento…</div>`;
     return `<div class="head"><button class="hb" data-go="" aria-label="Home">${icon("home")}</button>
@@ -700,13 +720,19 @@ class CalorePanel extends HTMLElement {
       <div class="card"><div class="label">Energia · ultime 24 ore</div>
         ${data ? this._bars(hourLabels, energySeries(data.hourHeat, data.hourCool),
           { unit: "kWh", digits: 1, stacked: true, empty: "Nessun consumo nelle ultime 24 ore" }) : wait}</div>
-      <div class="card"><div class="label">Energia · ultimi 12 mesi</div>
-        ${data ? this._bars(monthLabels, energySeries(data.heat, data.cool), { unit: "kWh" }) : wait}</div>
-      <div class="card"><div class="label">Acqua · ultimi 12 mesi</div>
-        ${data ? this._bars(monthLabels, [
-          { name: "Calda", color: "#fb923c", values: data.hot },
-          { name: "Fredda", color: "#0ea5b7", values: data.cold },
-        ], { unit: "m³", digits: 2, stacked: true }) : wait}</div>
+      <div class="yearnav">
+        <button data-year="${year - 1}" aria-label="Anno precedente">${icon("chevron", "flip")}</button>
+        <span>${year}</span>
+        <button data-year="${year + 1}" aria-label="Anno successivo" ${year >= thisYear ? "disabled" : ""}>${icon("chevron")}</button>
+      </div>
+      <div class="card ych"><div class="label">Energia · ${year}</div>
+        ${yd ? this._bars(MONTHS, energySeries(yd.heat, yd.cool),
+          { unit: "kWh", empty: "Nessun consumo registrato in questo anno" }) : wait}</div>
+      <div class="card ych"><div class="label">Acqua · ${year}</div>
+        ${yd ? this._bars(MONTHS, [
+          { name: "Calda", color: "#fb923c", values: yd.hot },
+          { name: "Fredda", color: "#0ea5b7", values: yd.cold },
+        ], { unit: "m³", digits: 2, stacked: true, empty: "Nessun consumo registrato in questo anno" }) : wait}</div>
       ${this._healthCard(m)}
       <div class="foot">Ultimo aggiornamento ${upd}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
