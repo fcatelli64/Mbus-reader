@@ -118,6 +118,8 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .head{display:flex;align-items:center;gap:12px}
 .head button{background:none;border:0;padding:6px;color:inherit;cursor:pointer;display:flex}
 .head .ic{width:30px;height:30px}
+.head button.hb{background:#fff;border-radius:14px;padding:9px;color:#3d6f9e;box-shadow:0 2px 10px rgba(40,90,150,.14)}
+.head button.hb:active{transform:scale(.94)}
 .head .t{font-size:26px;font-weight:800;line-height:1.1}
 .badge{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:16px}
 .dot{width:10px;height:10px;border-radius:50%;background:#22c55e}
@@ -326,41 +328,52 @@ class CalorePanel extends HTMLElement {
     try {
       const now = new Date();
       const months = [];
-      for (let k = 5; k >= 0; k--) months.push(new Date(now.getFullYear(), now.getMonth() - k, 1));
+      for (let k = 11; k >= 0; k--) months.push(new Date(now.getFullYear(), now.getMonth() - k, 1));
       const key = (d) => `${d.getFullYear()}-${d.getMonth()}`;
-      let heat = {}, cool = {}, power = [];
+      // ultime 24 ore, un valore per ora
+      const hours = [];
+      const h0 = new Date(now); h0.setMinutes(0, 0, 0);
+      for (let k = 23; k >= 0; k--) hours.push(new Date(h0.getTime() - k * 3600000));
+      const hkey = (d) => Math.floor(d.getTime() / 3600000);
+      const monthly = { heat: {}, cool: {}, hot: {}, cold: {} };
+      const hourly = { heat: {}, cool: {} };
       if (this._demo) {
-        const h = [4, 3, 3, 48, 175, 250], c = [262, 280, 224, 78, 0, 0];
-        months.forEach((d, i) => { heat[key(d)] = h[i]; cool[key(d)] = c[i]; });
-        for (let i = 0; i <= 288; i++) {
-          const t = now.getTime() - (288 - i) * 300000;
-          const hr = new Date(t).getHours() + new Date(t).getMinutes() / 60;
+        const dm = {
+          heat: [560, 610, 520, 380, 150, 20, 0, 0, 0, 90, 340, 250],
+          cool: [0, 0, 0, 0, 40, 210, 330, 300, 120, 0, 0, 0],
+          hot: [2.1, 2.0, 2.2, 1.9, 1.7, 1.4, 1.2, 1.0, 1.5, 1.8, 2.0, 1.6],
+          cold: [4.3, 4.1, 4.4, 4.2, 4.6, 5.2, 5.8, 4.9, 4.5, 4.2, 4.1, 3.3],
+        };
+        months.forEach((d, i) => Object.keys(dm).forEach((k) => { monthly[k][key(d)] = dm[k][i]; }));
+        hours.forEach((d) => {
+          const hr = d.getHours();
           const bump = (c0, w, a) => a * Math.exp(-((hr - c0) ** 2) / (2 * w * w));
-          power.push([t, 0.7 + bump(19, 1.8, 4.5) + bump(11.5, 1.3, 4.5) + bump(16.5, 1.5, 1.8)]);
-        }
+          hourly.heat[hkey(d)] = 0.5 + bump(7, 1.5, 3.5) + bump(19, 2, 4.2);
+        });
       } else if (this._hass) {
-        const eHeat = this._entity(m, "energy"), eCool = this._entity(m, "cooling");
-        const ePow = this._entity(m, "power");
-        const [mon, pw] = await Promise.all([
-          this._hass.callWS({
-            type: "recorder/statistics_during_period", start_time: months[0].toISOString(),
-            statistic_ids: [eHeat, eCool].filter(Boolean), period: "month",
-            types: ["change"], units: { energy: "kWh" },
-          }),
-          this._hass.callWS({
-            type: "recorder/statistics_during_period",
-            start_time: new Date(now.getTime() - 24 * 3600000).toISOString(),
-            statistic_ids: [ePow], period: "5minute", types: ["mean"], units: { power: "kW" },
-          }),
+        const ids = { heat: this._entity(m, "energy"), cool: this._entity(m, "cooling"),
+          hot: this._entity(m, "water_hot"), cold: this._entity(m, "water_cold") };
+        const call = (statistic_ids, start, period) => this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: start.toISOString(),
+          statistic_ids: statistic_ids.filter(Boolean), period, types: ["change"],
+          units: { energy: "kWh", volume: "m³" },
+        });
+        const [mon, hrs] = await Promise.all([
+          call(Object.values(ids), months[0], "month"),
+          call([ids.heat, ids.cool], hours[0], "hour"),
         ]);
-        const fill = (rows, out) =>
-          (rows || []).forEach((r) => { out[key(new Date(r.start))] = Math.max(0, r.change || 0); });
-        fill(mon[eHeat], heat);
-        if (eCool) fill(mon[eCool], cool);
-        power = (pw[ePow] || []).filter((r) => r.mean != null)
-          .map((r) => [new Date(r.start).getTime(), Math.abs(r.mean)]);
+        const fill = (rows, out, k) =>
+          (rows || []).forEach((r) => { out[k(new Date(r.start))] = Math.max(0, r.change || 0); });
+        for (const name of Object.keys(ids)) if (ids[name]) fill(mon[ids[name]], monthly[name], key);
+        for (const name of ["heat", "cool"]) if (ids[name]) fill(hrs[ids[name]], hourly[name], hkey);
       }
-      slot.data = { months, heat, cool, power, key };
+      const pick = (map, list, k) => list.map((d) => map[k(d)] || 0);
+      slot.data = {
+        months, hours,
+        heat: pick(monthly.heat, months, key), cool: pick(monthly.cool, months, key),
+        hot: pick(monthly.hot, months, key), cold: pick(monthly.cold, months, key),
+        hourHeat: pick(hourly.heat, hours, hkey), hourCool: pick(hourly.cool, hours, hkey),
+      };
       slot.at = Date.now();
     } catch (err) {
       console.error("calore-panel: statistiche non disponibili", err);
@@ -495,64 +508,47 @@ class CalorePanel extends HTMLElement {
       <div class="small muted">${unit}</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>${legend}`;
   }
 
-  _powerChart(points) {
-    if (!points || points.length < 2) return `<div class="empty">Nessun dato nelle ultime 24 ore</div>`;
-    const W = 340, H = 150, L = 26, R = 10, T = 14, B = 22;
-    const t1 = Date.now(), t0 = t1 - 24 * 3600000;
-    const max = niceMax(Math.max(...points.map((p) => p[1])));
-    const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+  // istogramma generico: serie impilate oppure affiancate
+  _bars(labels, series, { unit, digits = 0, stacked = false, empty = "Nessun consumo registrato finora" }) {
+    const n = labels.length;
+    const tops = labels.map((_, i) => stacked
+      ? series.reduce((t, sr) => t + (sr.values[i] || 0), 0)
+      : Math.max(...series.map((sr) => sr.values[i] || 0)));
+    const top = Math.max(...tops);
+    if (!(top > 0)) return `<div class="empty">${empty}</div>`;
+    const W = 340, H = 160, L = 32, R = 4, T = 10, B = 22;
+    const max = niceMax(top), step = max / 4;
+    const dec = Number.isInteger(step) ? 0 : step >= 1 ? 1 : step >= 0.1 ? 2 : 3;
     const y = (v) => T + (1 - v / max) * (H - T - B);
-    const pts = points.filter((p) => p[0] >= t0).map((p) => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`);
-    if (pts.length < 2) return `<div class="empty">Nessun dato nelle ultime 24 ore</div>`;
-    const first = pts[0].split(",")[0], last = points[points.length - 1];
-    let grid = "";
-    for (let k = 0; k <= 4; k++) {
-      const v = (max * k) / 4;
-      grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e3e9f1"/>` +
-        `<text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${fmt(v, Number.isInteger(max / 4) ? 0 : 1)}</text>`;
-    }
-    const tick = new Date(t0);
-    tick.setMinutes(0, 0, 0);
-    tick.setHours(tick.getHours() + 1);
-    for (; tick.getTime() <= t1; tick.setHours(tick.getHours() + 1)) {
-      if (tick.getHours() % 4) continue;
-      const tx = x(tick.getTime());
-      grid += `<line x1="${tx}" x2="${tx}" y1="${T}" y2="${H - B}" stroke="#eef2f7"/>` +
-        `<text x="${tx}" y="${H - 6}" text-anchor="middle">${String(tick.getHours()).padStart(2, "0")}</text>`;
-    }
-    const lx = x(last[0]), ly = y(last[1]);
-    return `<div class="small muted">kW</div>
-      <svg class="chart" viewBox="0 0 ${W} ${H}">${grid}
-      <polygon points="${first},${H - B} ${pts.join(" ")} ${lx.toFixed(1)},${H - B}" fill="rgba(43,140,240,.16)"/>
-      <polyline points="${pts.join(" ")}" fill="none" stroke="#2b8cf0" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
-      <circle cx="${lx}" cy="${ly}" r="3.6" fill="#2b8cf0"/></svg>`;
-  }
-
-  _energyChart(d, hasCool) {
-    const vals = d.months.map((m) => [d.heat[d.key(m)] || 0, hasCool ? d.cool[d.key(m)] || 0 : 0]);
-    const top = Math.max(...vals.flat());
-    if (!(top > 0)) return `<div class="empty">Nessun consumo registrato finora</div>`;
-    const W = 340, H = 160, L = 30, R = 6, T = 10, B = 22;
-    const max = niceMax(top);
-    const y = (v) => T + (1 - v / max) * (H - T - B);
-    const slotW = (W - L - R) / 6, bw = hasCool ? slotW * 0.3 : slotW * 0.5;
+    const slotW = (W - L - R) / n;
+    const bw = stacked ? slotW * 0.66 : (slotW * 0.8) / series.length;
     let out = "";
-    for (let k = 0; k <= 3; k++) {
-      const v = (max * k) / 3;
+    for (let k = 0; k <= 4; k++) {
+      const v = step * k;
       out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e3e9f1"/>` +
-        `<text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
+        `<text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${fmt(v, dec)}</text>`;
     }
-    vals.forEach(([h, c], i) => {
+    for (let i = 0; i < n; i++) {
       const cx = L + slotW * (i + 0.5);
-      const bar = (v, x0, color) =>
-        v > 0 ? `<rect x="${x0}" y="${y(v)}" width="${bw}" height="${Math.max(1.5, H - B - y(v))}" rx="2" fill="${color}"/>` : "";
-      out += hasCool ? bar(h, cx - bw - 1, "#fb923c") + bar(c, cx + 1, "#2b8cf0") : bar(h, cx - bw / 2, "#fb923c");
-      out += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${MONTHS[d.months[i].getMonth()]}</text>`;
-    });
-    const legend = hasCool
-      ? `<div class="legend"><span><i style="background:#fb923c"></i>Riscaldamento</span><span><i style="background:#2b8cf0"></i>Raffrescamento</span></div>`
+      let base = 0;
+      series.forEach((sr, k) => {
+        const v = sr.values[i] || 0;
+        if (v > 0) {
+          const x0 = stacked ? cx - bw / 2 : cx - (bw * series.length) / 2 + k * bw;
+          const y0 = y(stacked ? base : 0), y1 = y((stacked ? base : 0) + v);
+          out += `<rect x="${x0.toFixed(1)}" y="${y1.toFixed(1)}" width="${(bw - (stacked ? 0 : 0.8)).toFixed(1)}" height="${Math.max(1.5, y0 - y1).toFixed(1)}" rx="1.5" fill="${sr.color}"/>`;
+        }
+        base += v;
+      });
+      if (labels[i]) out += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${labels[i]}</text>`;
+    }
+    const legend = series.length > 1
+      ? `<div class="legend">${series.map((sr) => `<span><i style="background:${sr.color}"></i>${sr.name}</span>`).join("")}</div>`
       : "";
-    return `<div class="small muted">kWh</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>${legend}`;
+    const sum = tops.reduce((a, b) => a + b, 0);
+    const total = stacked || series.length === 1 ? sum : series.reduce((t, sr) => t + sr.values.reduce((a, b) => a + (b || 0), 0), 0);
+    return `<div class="sum muted">Totale: <b>${fmt(total, digits)} ${unit}</b></div>
+      <div class="small muted">${unit}</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>${legend}`;
   }
 
   // ---- pagine
@@ -668,7 +664,13 @@ class CalorePanel extends HTMLElement {
       }
     }
     const upd = this._demo || !last ? time : new Date(last).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
-    return `<div class="head"><button data-go="" aria-label="Indietro">${icon("back")}</button>
+    const heatS = { name: "Riscaldamento", color: "#fb923c" }, coolS = { name: "Raffrescamento", color: "#2b8cf0" };
+    const energySeries = (heat, cool) => hasCool
+      ? [{ ...heatS, values: heat }, { ...coolS, values: cool }] : [{ ...heatS, values: heat }];
+    const monthLabels = data ? data.months.map((d) => MONTHS[d.getMonth()]) : [];
+    const hourLabels = data ? data.hours.map((d) => (d.getHours() % 4 ? "" : String(d.getHours()).padStart(2, "0"))) : [];
+    const wait = `<div class="empty">Caricamento…</div>`;
+    return `<div class="head"><button class="hb" data-go="" aria-label="Home">${icon("home")}</button>
         <div><div class="t">${esc(m.name)}</div><div class="muted">Contabilizzatore</div></div>
         <div class="badge"><span class="dot ${online ? "" : "off"}"></span>${online ? "Online" : "Offline"}</div></div>
       <div class="card datebar">${icon("calendar")}<span>${date}</span><span class="h">${time}</span></div>
@@ -695,13 +697,18 @@ class CalorePanel extends HTMLElement {
               <div class="small muted">Contatore ${fmt(r, 2)} m³</div></div></div>`;
           }).join("")}
         </div></div>
-      <div class="card"><div class="label">Potenza · ultime 24 ore</div>
-        ${data ? this._powerChart(data.power) : `<div class="empty">Caricamento…</div>`}</div>
-      <div class="card"><div class="label">Energia · ultimi 6 mesi</div>
-        ${data ? this._energyChart(data, hasCool) : `<div class="empty">Caricamento…</div>`}</div>
+      <div class="card"><div class="label">Energia · ultime 24 ore</div>
+        ${data ? this._bars(hourLabels, energySeries(data.hourHeat, data.hourCool),
+          { unit: "kWh", digits: 1, stacked: true, empty: "Nessun consumo nelle ultime 24 ore" }) : wait}</div>
+      <div class="card"><div class="label">Energia · ultimi 12 mesi</div>
+        ${data ? this._bars(monthLabels, energySeries(data.heat, data.cool), { unit: "kWh" }) : wait}</div>
+      <div class="card"><div class="label">Acqua · ultimi 12 mesi</div>
+        ${data ? this._bars(monthLabels, [
+          { name: "Calda", color: "#fb923c", values: data.hot },
+          { name: "Fredda", color: "#0ea5b7", values: data.cold },
+        ], { unit: "m³", digits: 2, stacked: true }) : wait}</div>
       ${this._healthCard(m)}
-      <div class="foot">Ultimo aggiornamento ${upd}${this._demo ? " · Dati di esempio" : ""}</div>
-      <button class="homebtn" data-go="">${icon("home")}Home</button>`;
+      <div class="foot">Ultimo aggiornamento ${upd}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
   _yearPage(now) {
