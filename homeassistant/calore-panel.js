@@ -732,7 +732,7 @@ class CalorePanel extends HTMLElement {
             { name: "Fredda", color: "#0ea5b7", values: d.cold },
           ], "m³", 1));
     }
-    return `<div class="head"><button data-go="" aria-label="Indietro">${icon("back")}</button>
+    return `<div class="head"><button class="hb" data-go="" aria-label="Home">${icon("home")}</button>
         <div><div class="t">Consumi annuali</div><div class="muted">Totale dei ${this._meters.length} contabilizzatori</div></div></div>
       <div class="yearnav">
         <button data-year="${year - 1}" aria-label="Anno precedente">${icon("chevron", "flip")}</button>
@@ -740,8 +740,7 @@ class CalorePanel extends HTMLElement {
         <button data-year="${year + 1}" aria-label="Anno successivo" ${year >= thisYear ? "disabled" : ""}>${icon("chevron")}</button>
       </div>
       ${charts}
-      <div class="foot">Valori mensili dalle statistiche di Home Assistant${this._demo ? " · Dati di esempio" : ""}</div>
-      <button class="homebtn" data-go="">${icon("home")}Home</button>`;
+      <div class="foot">Valori mensili dalle statistiche di Home Assistant${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
   _update(force) {
