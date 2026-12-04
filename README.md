@@ -188,7 +188,7 @@ Opzioni utili in `config:`:
   Le quote fisse e di potenza non dipendono dall'ora e restano fuori;
   con `mono: sensor.pun_mono_orario` compare un secondo grafico a fascia unica;
 - `heat_pump:` per la temperatura dell'acqua prodotta dalla pompa di calore
-  (`water_heat: 45`, `water_cool: 7`) e per forzare `mode: heat` o `mode: cool`;
+  (`water_heat: 40`, `water_cool: 7`) e per forzare `mode: heat` o `mode: cool`;
 - `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
   Home Assistant.
 

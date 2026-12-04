@@ -93,7 +93,7 @@ const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f", F0: "#5b8def" 
 // con interpolazione bilineare tra temperatura dell'aria e dell'acqua prodotta.
 // In riscaldamento si applicano i coefficienti di sbrinamento del cap. 5.4
 // (-5 °C 0,91; 0 °C 0,90; 5 °C 0,94; oltre 5 °C 1). Fuori tabella si usa il bordo.
-const HP_DEFAULT = { name: "Galletti MCP 032 H0", water_heat: 45, water_cool: 7, min_cop: 1 };
+const HP_DEFAULT = { name: "Galletti MCP 032 H0", water_heat: 40, water_cool: 7, min_cop: 1 };
 const HP_TABLE = {
   heat: {
     air: [-10, -5, 0, 7, 15, 20, 25, 30, 35],
