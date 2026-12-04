@@ -187,10 +187,8 @@ Opzioni utili in `config:`:
   e accise) e `vat` (IVA in %). Prezzo = (PUN × (1 + losses) + extra) × (1 + vat).
   Le quote fisse e di potenza non dipendono dall'ora e restano fuori;
   con `mono: sensor.pun_mono_orario` compare un secondo grafico a fascia unica;
-- `heat_pump:` per cambiare i dati della pompa di calore (di default Galletti
-  MCP 032 H0: `heat_kw: 40`, `heat_input_kw: 12.54`, `cool_kw: 34.4`,
-  `cool_input_kw: 11.94`), la temperatura dell'acqua prodotta (`water_heat: 45`,
-  `water_cool: 7`) e forzare `mode: heat` o `mode: cool`;
+- `heat_pump:` per la temperatura dell'acqua prodotta dalla pompa di calore
+  (`water_heat: 45`, `water_cool: 7`) e per forzare `mode: heat` o `mode: cool`;
 - `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
   Home Assistant.
 
@@ -198,9 +196,11 @@ Sotto i riquadri dei condomini, il grafico *Costo del kWh termico* mostra ora
 per ora, per oggi e domani, quanto costa un kWh di calore (o di freddo) prodotto
 dalla pompa di calore: prezzo della fascia F1/F2/F3 (con domeniche e festivi
 nazionali in F3) diviso per il COP stimato con la temperatura esterna prevista
-da Open-Meteo. Il COP parte dal dato di targa (3,19 con aria a 7 °C e acqua a
-45 °C), varia come il ciclo di Carnot e sconta fino al 10% per gli sbrinamenti
-tra −7 e +7 °C. È una stima, non una misura.
+da Open-Meteo. Il COP viene dalle tabelle di resa della Galletti MCP 032 H0
+nel manuale tecnico (potenza resa / assorbita, pompa inclusa), interpolate tra
+temperatura dell'aria e dell'acqua, con i coefficienti di sbrinamento del
+costruttore (0,90-0,94 tra −5 e +5 °C). Il grafico a fascia unica fa lo stesso
+calcolo con un solo prezzo per tutte le ore. È una stima, non una misura.
 
 La pagina principale mostra la potenza totale, l'energia e l'acqua del mese in
 corso; il pulsante *Annuale* apre i grafici mese per mese (riscaldamento,

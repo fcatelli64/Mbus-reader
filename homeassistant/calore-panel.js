@@ -88,36 +88,38 @@ function band(d) {
 }
 const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f", F0: "#5b8def" };
 
-// Galletti MCP 032 H0 (R407C), dati di targa: riscaldamento 40 kW con 12,54 kW
-// assorbiti (COP 3,19 a aria 7 °C, acqua 45 °C); raffreddamento 34,4 kW con
-// 11,94 kW (EER 2,88 a aria 35 °C, acqua 7 °C). Il COP segue la variazione del
-// ciclo di Carnot tra evaporazione e condensazione, tarato sul dato di targa,
-// con una perdita per gli sbrinamenti tra -7 e +7 °C.
-const HP_DEFAULT = {
-  name: "Galletti MCP 032 H0",
-  heat_kw: 40, heat_input_kw: 12.54, heat_ref_air: 7, heat_ref_water: 45,
-  cool_kw: 34.4, cool_input_kw: 11.94, cool_ref_air: 35, cool_ref_water: 7,
-  water_heat: 45, water_cool: 7, defrost: 0.1, min_cop: 1.2,
+// Galletti MCP 032 H0 (R407C). COP dalle tabelle di resa del manuale tecnico
+// (cap. 5.1 e 5.2: potenza resa / potenza assorbita totale inclusa pompa),
+// con interpolazione bilineare tra temperatura dell'aria e dell'acqua prodotta.
+// In riscaldamento si applicano i coefficienti di sbrinamento del cap. 5.4
+// (-5 °C 0,91; 0 °C 0,90; 5 °C 0,94; oltre 5 °C 1). Fuori tabella si usa il bordo.
+const HP_DEFAULT = { name: "Galletti MCP 032 H0", water_heat: 45, water_cool: 7, min_cop: 1 };
+const HP_TABLE = {
+  heat: {
+    air: [-10, -5, 0, 7, 15, 20, 25, 30, 35],
+    water: [30, 35, 40, 45, 50, 55, 60], // temperatura acqua in uscita, salto 5 K
+    cop: [[3.188, 3.389, 3.701, 4.274, 4.875, 5.077, 5.144, 5.138, 5.202], [2.922, 3.099, 3.374, 3.886, 4.423, 4.608, 4.672, 4.663, 4.726], [2.677, 2.834, 3.077, 3.524, 4.003, 4.171, 4.23, 4.221, 4.28], [2.455, 2.592, 2.801, 3.191, 3.613, 3.77, 3.822, 3.815, 3.868], [2.249, 2.369, 2.551, 2.885, 3.255, 3.397, 3.446, 3.44, 3.489], [2.06, 2.164, 2.319, 2.606, 2.927, 3.057, 3.1, 3.097, 3.143], [1.886, 1.975, 2.107, 2.351, 2.631, 2.745, 2.786, 2.782, 2.824]],
+  },
+  cool: {
+    air: [20, 25, 30, 35, 40, 45],
+    water: [5, 6, 7, 8, 9, 10, 11, 18],
+    cop: [[3.996, 3.565, 3.156, 2.778, 2.43, 2.107], [4.073, 3.635, 3.218, 2.832, 2.475, 2.147], [4.149, 3.702, 3.278, 2.886, 2.52, 2.187], [4.227, 3.772, 3.339, 2.94, 2.568, 2.226], [4.3, 3.837, 3.399, 2.99, 2.612, 2.264], [4.374, 3.902, 3.458, 3.042, 2.657, 2.304], [4.444, 3.965, 3.513, 3.093, 2.701, 2.343], [4.648, 4.146, 3.677, 3.238, 2.835, 2.462]],
+  },
+  defrost: { air: [-5, 0, 5, 5.01], k: [0.91, 0.9, 0.94, 1] },
 };
-function hpCarnotHeat(air, water) {
-  const tc = water + 5 + 273.15, te = air - 8 + 273.15;
-  return tc / Math.max(15, tc - te);
-}
-function hpCarnotCool(air, water) {
-  const te = water - 5 + 273.15, tc = air + 13 + 273.15;
-  return te / Math.max(15, tc - te);
-}
-function hpCop(hp, air, mode, humidity) {
-  if (mode === "cool") {
-    const eta = hp.cool_kw / hp.cool_input_kw / hpCarnotCool(hp.cool_ref_air, hp.cool_ref_water);
-    return Math.max(hp.min_cop, eta * hpCarnotCool(air, hp.water_cool));
+function interp1(xs, ys, x) {
+  if (x <= xs[0]) return ys[0];
+  for (let i = 1; i < xs.length; i++) {
+    if (x <= xs[i]) return ys[i - 1] + ((ys[i] - ys[i - 1]) * (x - xs[i - 1])) / (xs[i] - xs[i - 1]);
   }
-  const eta = hp.heat_kw / hp.heat_input_kw / hpCarnotHeat(hp.heat_ref_air, hp.heat_ref_water);
-  let cop = eta * hpCarnotHeat(air, hp.water_heat);
-  // sbrinamento: massimo intorno a +1 °C, più forte con aria umida
-  const frost = Math.max(0, 1 - Math.abs(air - 1) / 6);
-  const hum = humidity == null ? 1 : Math.min(1, Math.max(0.3, (humidity - 50) / 40));
-  cop *= 1 - hp.defrost * frost * hum;
+  return ys[ys.length - 1];
+}
+function hpCop(hp, air, mode) {
+  const t = HP_TABLE[mode === "cool" ? "cool" : "heat"];
+  const water = mode === "cool" ? hp.water_cool : hp.water_heat;
+  const col = t.water.map((_, r) => interp1(t.air, t.cop[r], air));
+  let cop = interp1(t.water, col, water);
+  if (mode !== "cool") cop *= interp1(HP_TABLE.defrost.air, HP_TABLE.defrost.k, air);
   return Math.max(hp.min_cop, cop);
 }
 
@@ -727,7 +729,7 @@ class CalorePanel extends HTMLElement {
     }
     const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
     const rows = wx.filter((r) => r.at >= d0 && r.at < new Date(d0.getTime() + 48 * 3600000)).slice(0, 48).map((r) => {
-      const b = mono ? "F0" : band(r.at), cop = hpCop(hp, r.temp, mode, r.rh);
+      const b = mono ? "F0" : band(r.at), cop = hpCop(hp, r.temp, mode);
       return { ...r, band: b, price: price[b], cop, cost: price[b] / cop };
     });
     if (!rows.length) return `<div class="card hp">${title}<div class="empty">Previsioni meteo non disponibili</div></div>`;
