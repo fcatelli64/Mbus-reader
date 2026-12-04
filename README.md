@@ -186,6 +186,7 @@ Opzioni utili in `config:`:
   "lambda" del contratto), `extra` (€/kWh di spread, dispacciamento, rete, oneri
   e accise) e `vat` (IVA in %). Prezzo = (PUN × (1 + losses) + extra) × (1 + vat).
   Le quote fisse e di potenza non dipendono dall'ora e restano fuori;
+  con `mono: sensor.pun_mono_orario` compare un secondo grafico a fascia unica;
 - `heat_pump:` per cambiare i dati della pompa di calore (di default Galletti
   MCP 032 H0: `heat_kw: 40`, `heat_input_kw: 12.54`, `cool_kw: 34.4`,
   `cool_input_kw: 11.94`), la temperatura dell'acqua prodotta (`water_heat: 45`,

@@ -86,7 +86,7 @@ function band(d) {
   if (wd === 6) return "F2";
   return h >= 8 && h < 19 ? "F1" : "F2";
 }
-const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f" };
+const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f", F0: "#5b8def" };
 
 // Galletti MCP 032 H0 (R407C), dati di targa: riscaldamento 40 kW con 12,54 kW
 // assorbiti (COP 3,19 a aria 7 °C, acqua 45 °C); raffreddamento 34,4 kW con
@@ -697,7 +697,8 @@ class CalorePanel extends HTMLElement {
     return mo >= 5 && mo <= 9 ? "cool" : "heat";
   }
 
-  _hpCard(now) {
+  // mono = true: fascia unica (tariff.mono, es. sensor.pun_mono_orario)
+  _hpCard(now, mono = false) {
     this._loadForecast();
     const hpc = this._config.heat_pump || {};
     const hp = { ...HP_DEFAULT, ...hpc };
@@ -710,23 +711,23 @@ class CalorePanel extends HTMLElement {
       const n = st ? parseFloat(st.state) : NaN;
       return Number.isNaN(n) ? null : n;
     };
-    const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3) };
-    const priced = base.F1 != null && base.F2 != null && base.F3 != null;
-    const fallback = { F1: 0.3, F2: 0.28, F3: 0.25 };
+    const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3), F0: val(tariff.mono) };
+    const priced = mono ? base.F0 != null : base.F1 != null && base.F2 != null && base.F3 != null;
+    const fallback = { F1: 0.3, F2: 0.28, F3: 0.25, F0: 0.28 };
     // losses = perdite di rete in % applicate all'indice (lambda del contratto)
     const extra = val(tariff.extra) || 0, vat = val(tariff.vat) || 0, losses = val(tariff.losses) || 0;
     const price = {};
-    for (const b of ["F1", "F2", "F3"]) price[b] = ((base[b] ?? fallback[b]) * (1 + losses / 100) + extra) * (1 + vat / 100);
+    for (const b of ["F1", "F2", "F3", "F0"]) price[b] = ((base[b] ?? fallback[b]) * (1 + losses / 100) + extra) * (1 + vat / 100);
     const mode = this._hpMode(now);
     const wx = this._wx.data;
     const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
-      <div class="small muted">oggi e domani</div></div>`;
+      <div class="small muted">${mono ? "Fascia unica" : "Fasce F1-F3"}</div></div>`;
     if (!wx) {
       return `<div class="card hp">${title}<div class="empty">${this._wx.at ? "Previsioni meteo non disponibili" : "Caricamento previsioni…"}</div></div>`;
     }
     const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
     const rows = wx.filter((r) => r.at >= d0 && r.at < new Date(d0.getTime() + 48 * 3600000)).slice(0, 48).map((r) => {
-      const b = band(r.at), cop = hpCop(hp, r.temp, mode, r.rh);
+      const b = mono ? "F0" : band(r.at), cop = hpCop(hp, r.temp, mode, r.rh);
       return { ...r, band: b, price: price[b], cop, cost: price[b] / cop };
     });
     if (!rows.length) return `<div class="card hp">${title}<div class="empty">Previsioni meteo non disponibili</div></div>`;
@@ -779,10 +780,10 @@ class CalorePanel extends HTMLElement {
       </div>
       <div class="small muted">c€ per kWh ${mode === "cool" ? "frigorifero" : "termico"} · <span style="color:#7c5cc4">temperatura °C</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
-      <div class="legend">${["F1", "F2", "F3"].map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
+      <div class="legend">${(mono ? ["F0"] : ["F1", "F2", "F3"]).map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
       <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
         ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
-        ${priced ? (typeof tariff.f1 === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
+        ${priced ? (typeof tariff[mono ? "mono" : "f1"] === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
     </div>`;
   }
 
@@ -853,6 +854,7 @@ class CalorePanel extends HTMLElement {
       <div class="tiles">${tiles.join("")}</div>
       <div class="keys"><span><i style="background:#22c55e"></i>${icon("check")}Regolare</span><span><i style="background:#fbbf24"></i>${icon("battery")}Batteria scarica</span><span><i style="background:#b91c1c"></i>${icon("alert")}Errore</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px #c3cedb"></i>Non collegato</span></div>
       ${this._hpCard(now)}
+      ${(this._config.tariff || {}).mono != null ? this._hpCard(now, true) : ""}
       <div class="foot">Aggiornato alle ${time}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
@@ -1009,7 +1011,7 @@ class CalorePanel extends HTMLElement {
       }
     }
     const tf = this._config.tariff || {};
-    for (const k of ["f1", "f2", "f3", "extra", "vat", "losses"]) {
+    for (const k of ["f1", "f2", "f3", "mono", "extra", "vat", "losses"]) {
       const st = typeof tf[k] === "string" && this._hass && this._hass.states[tf[k]];
       if (st) sig += `|${st.state}`;
     }
