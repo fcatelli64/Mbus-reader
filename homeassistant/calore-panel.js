@@ -674,6 +674,26 @@ class CalorePanel extends HTMLElement {
       s.at = Date.now();
     } catch (err) {
       console.error("calore-panel: previsioni meteo non disponibili", err);
+      // ripiego: previsione oraria dell'entità meteo di Home Assistant
+      const wid = this._config.weather || (this._hass && Object.keys(this._hass.states).find((k) => k.startsWith("weather.")));
+      if (!this._demo && wid) {
+        try {
+          const res = await this._hass.callWS({
+            type: "call_service", domain: "weather", service: "get_forecasts",
+            service_data: { type: "hourly" }, target: { entity_id: wid }, return_response: true,
+          });
+          const fc = ((res.response || {})[wid] || {}).forecast || [];
+          if (fc.length) {
+            s.data = fc.map((f) => {
+              const at = new Date(f.datetime); at.setMinutes(0, 0, 0);
+              return { at, temp: f.temperature, rh: f.humidity };
+            });
+            s.source = (this._hass.states[wid].attributes.friendly_name || wid) + " (Open-Meteo non disponibile)";
+          }
+        } catch (e2) {
+          console.error("calore-panel: previsione dell'entità meteo non disponibile", e2);
+        }
+      }
       if (this._demo) {
         const d0 = new Date(); d0.setHours(0, 0, 0, 0);
         s.data = Array.from({ length: 48 }, (_, i) => {
@@ -682,7 +702,7 @@ class CalorePanel extends HTMLElement {
         });
         s.source = "dati di esempio";
       }
-      s.at = Date.now() - 1500000; // riprova tra 5 minuti
+      s.at = Date.now() - 1740000; // riprova Open-Meteo tra un minuto
     } finally {
       s.loading = false;
       this._update(true);
