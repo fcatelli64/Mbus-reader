@@ -713,9 +713,10 @@ class CalorePanel extends HTMLElement {
     const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3) };
     const priced = base.F1 != null && base.F2 != null && base.F3 != null;
     const fallback = { F1: 0.3, F2: 0.28, F3: 0.25 };
-    const extra = val(tariff.extra) || 0, vat = val(tariff.vat) || 0;
+    // losses = perdite di rete in % applicate all'indice (lambda del contratto)
+    const extra = val(tariff.extra) || 0, vat = val(tariff.vat) || 0, losses = val(tariff.losses) || 0;
     const price = {};
-    for (const b of ["F1", "F2", "F3"]) price[b] = ((base[b] ?? fallback[b]) + extra) * (1 + vat / 100);
+    for (const b of ["F1", "F2", "F3"]) price[b] = ((base[b] ?? fallback[b]) * (1 + losses / 100) + extra) * (1 + vat / 100);
     const mode = this._hpMode(now);
     const wx = this._wx.data;
     const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
@@ -781,7 +782,7 @@ class CalorePanel extends HTMLElement {
       <div class="legend">${["F1", "F2", "F3"].map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
       <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
         ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
-        ${priced ? (typeof tariff.f1 === "string" ? `Prezzi PUN da Home Assistant${extra || vat ? ", con oneri e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
+        ${priced ? (typeof tariff.f1 === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
     </div>`;
   }
 
@@ -1008,7 +1009,7 @@ class CalorePanel extends HTMLElement {
       }
     }
     const tf = this._config.tariff || {};
-    for (const k of ["f1", "f2", "f3", "extra", "vat"]) {
+    for (const k of ["f1", "f2", "f3", "extra", "vat", "losses"]) {
       const st = typeof tf[k] === "string" && this._hass && this._hass.states[tf[k]];
       if (st) sig += `|${st.state}`;
     }
