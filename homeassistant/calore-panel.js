@@ -61,6 +61,66 @@ function niceMax(v) {
   return 10 * p;
 }
 
+
+// ---- pompa di calore: costo del kWh termico prodotto
+// Fasce ARERA: F1 lun-ven 8-19; F2 lun-ven 7-8 e 19-23, sab 7-23;
+// F3 lun-sab 23-7, domenica e festivi nazionali tutto il giorno.
+function easter(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mo = Math.floor((h + l - 7 * m + 114) / 31), da = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(y, mo - 1, da);
+}
+function isHoliday(d) {
+  const md = `${d.getMonth() + 1}-${d.getDate()}`;
+  if (["1-1", "1-6", "4-25", "5-1", "6-2", "8-15", "11-1", "12-8", "12-25", "12-26"].includes(md)) return true;
+  const em = easter(d.getFullYear());
+  em.setDate(em.getDate() + 1); // lunedì dell'Angelo
+  return d.getMonth() === em.getMonth() && d.getDate() === em.getDate();
+}
+function band(d) {
+  const wd = d.getDay(), h = d.getHours();
+  if (wd === 0 || isHoliday(d)) return "F3";
+  if (h < 7 || h >= 23) return "F3";
+  if (wd === 6) return "F2";
+  return h >= 8 && h < 19 ? "F1" : "F2";
+}
+const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f" };
+
+// Galletti MCP 032 H0 (R407C), dati di targa: riscaldamento 40 kW con 12,54 kW
+// assorbiti (COP 3,19 a aria 7 °C, acqua 45 °C); raffreddamento 34,4 kW con
+// 11,94 kW (EER 2,88 a aria 35 °C, acqua 7 °C). Il COP segue la variazione del
+// ciclo di Carnot tra evaporazione e condensazione, tarato sul dato di targa,
+// con una perdita per gli sbrinamenti tra -7 e +7 °C.
+const HP_DEFAULT = {
+  name: "Galletti MCP 032 H0",
+  heat_kw: 40, heat_input_kw: 12.54, heat_ref_air: 7, heat_ref_water: 45,
+  cool_kw: 34.4, cool_input_kw: 11.94, cool_ref_air: 35, cool_ref_water: 7,
+  water_heat: 45, water_cool: 7, defrost: 0.1, min_cop: 1.2,
+};
+function hpCarnotHeat(air, water) {
+  const tc = water + 5 + 273.15, te = air - 8 + 273.15;
+  return tc / Math.max(15, tc - te);
+}
+function hpCarnotCool(air, water) {
+  const te = water - 5 + 273.15, tc = air + 13 + 273.15;
+  return te / Math.max(15, tc - te);
+}
+function hpCop(hp, air, mode, humidity) {
+  if (mode === "cool") {
+    const eta = hp.cool_kw / hp.cool_input_kw / hpCarnotCool(hp.cool_ref_air, hp.cool_ref_water);
+    return Math.max(hp.min_cop, eta * hpCarnotCool(air, hp.water_cool));
+  }
+  const eta = hp.heat_kw / hp.heat_input_kw / hpCarnotHeat(hp.heat_ref_air, hp.heat_ref_water);
+  let cop = eta * hpCarnotHeat(air, hp.water_heat);
+  // sbrinamento: massimo intorno a +1 °C, più forte con aria umida
+  const frost = Math.max(0, 1 - Math.abs(air - 1) / 6);
+  const hum = humidity == null ? 1 : Math.min(1, Math.max(0.3, (humidity - 50) / 40));
+  cop *= 1 - hp.defrost * frost * hum;
+  return Math.max(hp.min_cop, cop);
+}
+
 const STYLE = `
 :host{display:block;height:100vh;height:100dvh;overflow-y:auto;box-sizing:border-box;
   background:linear-gradient(180deg,#dcefff 0%,#eaf5ff 45%,#dbeeff 100%);
@@ -166,6 +226,14 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .yearnav .ic{width:24px;height:24px}
 .flip{transform:scaleX(-1)}
 .sum{font-size:14px;margin-top:2px}
+.hp .head2{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.hp .now{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 4px;text-align:center}
+.hp .now .k{font-size:12px;color:#55617a}
+.hp .now .v{font-size:20px;font-weight:800;white-space:nowrap}
+.hp .bandtag{display:inline-block;padding:1px 7px;border-radius:8px;font-size:12px;font-weight:800;color:#0b1530}
+.hp .chart rect[data-hp]{cursor:pointer}
+.hp .legend{gap:14px;flex-wrap:wrap}.hp .legend span{white-space:nowrap}
+.hp .note{font-size:12px;color:#7a869c;margin-top:6px;line-height:1.35}
 @media(max-width:360px){.clock{font-size:38px}.big{font-size:44px}.metric .v,.energy .v,.mini .v{font-size:19px}}
 `;
 
@@ -183,11 +251,20 @@ class CalorePanel extends HTMLElement {
     this._myears = {};
     this._year = new Date().getFullYear();
     this._sig = "";
+    this._wx = {};
+    this._hpSel = null;
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
       if (yr && !yr.disabled) {
         this._year = parseInt(yr.dataset.year, 10);
+        this._update(true);
+        return;
+      }
+      const hp = ev.target.closest("[data-hp]");
+      if (hp) {
+        const i = parseInt(hp.dataset.hp, 10);
+        this._hpSel = this._hpSel === i ? null : i;
         this._update(true);
         return;
       }
@@ -569,6 +646,133 @@ class CalorePanel extends HTMLElement {
       <div class="small muted">${unit}</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>${legend}`;
   }
 
+
+  // ---- pompa di calore
+  // previsioni orarie di oggi e domani da Open-Meteo (gratuito, senza chiave)
+  async _loadForecast() {
+    const s = this._wx;
+    if (s.loading || (s.at && Date.now() - s.at < 1800000)) return;
+    const c = (this._hass && this._hass.config) || {};
+    const lat = this._config.latitude ?? c.latitude, lon = this._config.longitude ?? c.longitude;
+    if ((lat == null || lon == null) && !this._demo) return; // si riprova quando arriva hass
+    s.loading = true;
+    try {
+      if (lat == null || lon == null) throw new Error("posizione non disponibile");
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+        "&hourly=temperature_2m,relative_humidity_2m&forecast_days=2&timezone=auto";
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`Open-Meteo ${r.status}`);
+      const j = await r.json();
+      s.data = j.hourly.time.map((t, i) => {
+        const [d, h] = t.split("T");
+        const [y, mo, da] = d.split("-").map(Number);
+        return { at: new Date(y, mo - 1, da, parseInt(h, 10)), temp: j.hourly.temperature_2m[i], rh: j.hourly.relative_humidity_2m[i] };
+      });
+      s.source = "Open-Meteo";
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: previsioni meteo non disponibili", err);
+      if (this._demo) {
+        const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+        s.data = Array.from({ length: 48 }, (_, i) => {
+          const h = i % 24;
+          return { at: new Date(d0.getTime() + i * 3600000), temp: 4 + (i >= 24 ? 1.5 : 0) + 5 * Math.sin(((h - 9) / 24) * 2 * Math.PI), rh: 85 - 20 * Math.sin(((h - 9) / 24) * 2 * Math.PI) };
+        });
+        s.source = "dati di esempio";
+      }
+      s.at = Date.now() - 1500000; // riprova tra 5 minuti
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  _hpMode(now) {
+    const forced = (this._config.heat_pump || {}).mode;
+    if (forced === "heat" || forced === "cool") return forced;
+    const modes = this._meters.map((m) => this._mode(m));
+    const heat = modes.filter((x) => x === "heat").length, cool = modes.filter((x) => x === "cool").length;
+    if (heat + cool) return heat >= cool ? "heat" : "cool";
+    const mo = now.getMonth() + 1;
+    return mo >= 5 && mo <= 9 ? "cool" : "heat";
+  }
+
+  _hpCard(now) {
+    this._loadForecast();
+    const hpc = this._config.heat_pump || {};
+    const hp = { ...HP_DEFAULT, ...hpc };
+    const tariff = this._config.tariff || {};
+    const priced = ["f1", "f2", "f3"].every((k) => typeof tariff[k] === "number");
+    const price = { F1: tariff.f1 ?? 0.3, F2: tariff.f2 ?? 0.28, F3: tariff.f3 ?? 0.25 };
+    const mode = this._hpMode(now);
+    const wx = this._wx.data;
+    const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
+      <div class="small muted">oggi e domani</div></div>`;
+    if (!wx) {
+      return `<div class="card hp">${title}<div class="empty">${this._wx.at ? "Previsioni meteo non disponibili" : "Caricamento previsioni…"}</div></div>`;
+    }
+    const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
+    const rows = wx.filter((r) => r.at >= d0 && r.at < new Date(d0.getTime() + 48 * 3600000)).slice(0, 48).map((r) => {
+      const b = band(r.at), cop = hpCop(hp, r.temp, mode, r.rh);
+      return { ...r, band: b, price: price[b], cop, cost: price[b] / cop };
+    });
+    if (!rows.length) return `<div class="card hp">${title}<div class="empty">Previsioni meteo non disponibili</div></div>`;
+    const nowIdx = rows.findIndex((r) => r.at.getTime() === new Date(now).setMinutes(0, 0, 0));
+    const sel = this._hpSel != null && rows[this._hpSel] ? this._hpSel : nowIdx >= 0 ? nowIdx : 0;
+    const cur = rows[sel];
+    const ahead = rows.filter((r, i) => i >= Math.max(0, nowIdx));
+    const best = ahead.reduce((a, r) => (r.cost < a.cost ? r : a), ahead[0] || rows[0]);
+
+    // grafico: barre = costo (c€/kWh) colorate per fascia, linea = temperatura esterna
+    const W = 340, H = 170, L = 30, R = 28, T = 12, B = 24;
+    const n = rows.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.74);
+    const cmax = niceMax(Math.max(...rows.map((r) => r.cost * 100)));
+    const tmin = Math.floor(Math.min(...rows.map((r) => r.temp)) / 5) * 5, tmax = Math.ceil(Math.max(...rows.map((r) => r.temp)) / 5) * 5 || tmin + 5;
+    const y = (v) => T + (1 - v / cmax) * (H - T - B);
+    const yt = (t) => T + (1 - (t - tmin) / Math.max(1, tmax - tmin)) * (H - T - B);
+    let out = "";
+    for (let k = 0; k <= 4; k++) {
+      const v = (cmax * k) / 4, t = tmin + ((tmax - tmin) * k) / 4;
+      out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e3e9f1"/>` +
+        `<text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${fmt(v, Number.isInteger(cmax / 4) ? 0 : 1)}</text>` +
+        `<text x="${W - R + 4}" y="${y(v) + 4}" style="fill:#7c5cc4">${fmt(t, Number.isInteger(t) ? 0 : 1)}°</text>`;
+    }
+    rows.forEach((r, i) => {
+      const x = L + slotW * i + (slotW - bw) / 2, y1 = y(r.cost * 100);
+      out += `<rect data-hp="${i}" x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${(H - B - y1).toFixed(1)}" rx="1" fill="${BAND_COLOR[r.band]}" opacity="${i < nowIdx ? 0.45 : 1}"${i === sel ? ' stroke="#0f1b3d" stroke-width="1.2"' : ""}><title>${r.at.getHours()}:00 · ${r.band} · ${fmt(r.cost * 100, 1)} c€/kWh · COP ${fmt(r.cop, 2)} · ${fmt(r.temp, 1)} °C</title></rect>`;
+      const h = r.at.getHours();
+      if (h % 6 === 0) out += `<text x="${(L + slotW * (i + 0.5)).toFixed(1)}" y="${H - 8}" text-anchor="middle">${String(h).padStart(2, "0")}</text>`;
+    });
+    const line = rows.map((r, i) => `${(L + slotW * (i + 0.5)).toFixed(1)},${yt(r.temp).toFixed(1)}`).join(" ");
+    out += `<polyline points="${line}" fill="none" stroke="#7c5cc4" stroke-width="1.8" stroke-linejoin="round"/>`;
+    if (n > 24) {
+      const xm = L + slotW * 24;
+      out += `<line x1="${xm}" x2="${xm}" y1="${T - 4}" y2="${H - B}" stroke="#94a3b8" stroke-dasharray="3 3"/>`;
+    }
+    out += `<text x="${L + 2}" y="${T - 2}" style="font-weight:700">Oggi</text>`;
+    if (n > 24) out += `<text x="${L + slotW * 24 + 3}" y="${T - 2}" style="font-weight:700">Domani</text>`;
+    if (nowIdx >= 0) {
+      const xn = L + slotW * (nowIdx + 0.5);
+      out += `<line x1="${xn}" x2="${xn}" y1="${T}" y2="${H - B}" stroke="#0f1b3d" stroke-width="1"/>`;
+    }
+    const when = sel === nowIdx ? "Adesso" : `${sel >= 24 ? "Domani" : "Oggi"} ${String(cur.at.getHours()).padStart(2, "0")}:00`;
+    const bestWhen = `${best.at.getDate() !== now.getDate() ? "domani" : "oggi"} alle ${String(best.at.getHours()).padStart(2, "0")}`;
+    const tag = (b) => `<span class="bandtag" style="background:${BAND_COLOR[b]}">${b}</span>`;
+    return `<div class="card hp">${title}
+      <div class="now">
+        <div><div class="k">${when} ${tag(cur.band)}</div><div class="v">${fmt(cur.cost * 100, 1)} c€</div></div>
+        <div><div class="k">${mode === "cool" ? "EER" : "COP"} stimato</div><div class="v">${fmt(cur.cop, 2)}</div></div>
+        <div><div class="k">Aria esterna</div><div class="v">${fmt(cur.temp, 1)} °C</div></div>
+      </div>
+      <div class="small muted">c€ per kWh ${mode === "cool" ? "frigorifero" : "termico"} · <span style="color:#7c5cc4">temperatura °C</span></div>
+      <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
+      <div class="legend">${["F1", "F2", "F3"].map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
+      <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
+        ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
+        ${priced ? "" : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
+    </div>`;
+  }
+
   // ---- pagine
   _home(now) {
     const hass = this._hass, cfg = this._config;
@@ -635,6 +839,7 @@ class CalorePanel extends HTMLElement {
       <h2>${esc(cfg.group_title || "Condomini")}</h2>
       <div class="tiles">${tiles.join("")}</div>
       <div class="keys"><span><i style="background:#22c55e"></i>${icon("check")}Regolare</span><span><i style="background:#fbbf24"></i>${icon("battery")}Batteria scarica</span><span><i style="background:#b91c1c"></i>${icon("alert")}Errore</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px #c3cedb"></i>Non collegato</span></div>
+      ${this._hpCard(now)}
       <div class="foot">Aggiornato alle ${time}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 

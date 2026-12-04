@@ -179,6 +179,23 @@ Opzioni utili in `config:`:
 - per contatore, `water_offset: {hot: 12.34, cold: 56.78}` (m³) per allineare la
   lettura mostrata al rullo del contatore meccanico.
 
+- `tariff: {f1: 0.32, f2: 0.29, f3: 0.24}` (€/kWh, IVA e oneri compresi) per il
+  grafico del costo del calore prodotto dalla pompa di calore;
+- `heat_pump:` per cambiare i dati della pompa di calore (di default Galletti
+  MCP 032 H0: `heat_kw: 40`, `heat_input_kw: 12.54`, `cool_kw: 34.4`,
+  `cool_input_kw: 11.94`), la temperatura dell'acqua prodotta (`water_heat: 45`,
+  `water_cool: 7`) e forzare `mode: heat` o `mode: cool`;
+- `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
+  Home Assistant.
+
+Sotto i riquadri dei condomini, il grafico *Costo del kWh termico* mostra ora
+per ora, per oggi e domani, quanto costa un kWh di calore (o di freddo) prodotto
+dalla pompa di calore: prezzo della fascia F1/F2/F3 (con domeniche e festivi
+nazionali in F3) diviso per il COP stimato con la temperatura esterna prevista
+da Open-Meteo. Il COP parte dal dato di targa (3,19 con aria a 7 °C e acqua a
+45 °C), varia come il ciclo di Carnot e sconta fino al 10% per gli sbrinamenti
+tra −7 e +7 °C. È una stima, non una misura.
+
 La pagina principale mostra la potenza totale, l'energia e l'acqua del mese in
 corso; il pulsante *Annuale* apre i grafici mese per mese (riscaldamento,
 raffrescamento, acqua) sommati su tutti i contabilizzatori.
