@@ -702,8 +702,20 @@ class CalorePanel extends HTMLElement {
     const hpc = this._config.heat_pump || {};
     const hp = { ...HP_DEFAULT, ...hpc };
     const tariff = this._config.tariff || {};
-    const priced = ["f1", "f2", "f3"].every((k) => typeof tariff[k] === "number");
-    const price = { F1: tariff.f1 ?? 0.3, F2: tariff.f2 ?? 0.28, F3: tariff.f3 ?? 0.25 };
+    // ogni fascia: numero in €/kWh oppure entità (es. sensor.pun_fascia_f1);
+    // extra = €/kWh aggiunti (spread, oneri, trasporto), vat = IVA in % (es. 10)
+    const val = (v) => {
+      if (typeof v === "number") return v;
+      const st = typeof v === "string" && this._hass ? this._hass.states[v] : null;
+      const n = st ? parseFloat(st.state) : NaN;
+      return Number.isNaN(n) ? null : n;
+    };
+    const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3) };
+    const priced = base.F1 != null && base.F2 != null && base.F3 != null;
+    const fallback = { F1: 0.3, F2: 0.28, F3: 0.25 };
+    const extra = val(tariff.extra) || 0, vat = val(tariff.vat) || 0;
+    const price = {};
+    for (const b of ["F1", "F2", "F3"]) price[b] = ((base[b] ?? fallback[b]) + extra) * (1 + vat / 100);
     const mode = this._hpMode(now);
     const wx = this._wx.data;
     const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
@@ -726,7 +738,7 @@ class CalorePanel extends HTMLElement {
     // grafico: barre = costo (c€/kWh) colorate per fascia, linea = temperatura esterna
     const W = 340, H = 170, L = 30, R = 28, T = 12, B = 24;
     const n = rows.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.74);
-    const cmax = niceMax(Math.max(...rows.map((r) => r.cost * 100)));
+    const cmax = niceMax(Math.max(...rows.map((r) => r.cost * 100)) / 4) * 4;
     const tmin = Math.floor(Math.min(...rows.map((r) => r.temp)) / 5) * 5, tmax = Math.ceil(Math.max(...rows.map((r) => r.temp)) / 5) * 5 || tmin + 5;
     const y = (v) => T + (1 - v / cmax) * (H - T - B);
     const yt = (t) => T + (1 - (t - tmin) / Math.max(1, tmax - tmin)) * (H - T - B);
@@ -769,7 +781,7 @@ class CalorePanel extends HTMLElement {
       <div class="legend">${["F1", "F2", "F3"].map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
       <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
         ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
-        ${priced ? "" : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
+        ${priced ? (typeof tariff.f1 === "string" ? `Prezzi PUN da Home Assistant${extra || vat ? ", con oneri e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
     </div>`;
   }
 
@@ -994,6 +1006,11 @@ class CalorePanel extends HTMLElement {
         const st = id && this._hass.states[id];
         sig += `|${st ? st.state + st.last_updated : ""}`;
       }
+    }
+    const tf = this._config.tariff || {};
+    for (const k of ["f1", "f2", "f3", "extra", "vat"]) {
+      const st = typeof tf[k] === "string" && this._hass && this._hass.states[tf[k]];
+      if (st) sig += `|${st.state}`;
     }
     if (!force && sig === this._sig) return;
     this._sig = sig;

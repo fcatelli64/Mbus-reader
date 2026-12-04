@@ -179,8 +179,11 @@ Opzioni utili in `config:`:
 - per contatore, `water_offset: {hot: 12.34, cold: 56.78}` (m³) per allineare la
   lettura mostrata al rullo del contatore meccanico.
 
-- `tariff: {f1: 0.32, f2: 0.29, f3: 0.24}` (€/kWh, IVA e oneri compresi) per il
-  grafico del costo del calore prodotto dalla pompa di calore;
+- `tariff:` per i prezzi delle fasce nel grafico del costo del calore prodotto
+  dalla pompa di calore: un numero in €/kWh oppure un'entità, per esempio
+  `tariff: {f1: sensor.pun_fascia_f1, f2: sensor.pun_fascia_f2, f3: sensor.pun_fascia_f3}`;
+  con `extra: 0.05` (€/kWh di spread, oneri e trasporto) e `vat: 10` (IVA in %)
+  si passa dal PUN al prezzo finale;
 - `heat_pump:` per cambiare i dati della pompa di calore (di default Galletti
   MCP 032 H0: `heat_kw: 40`, `heat_input_kw: 12.54`, `cool_kw: 34.4`,
   `cool_input_kw: 11.94`), la temperatura dell'acqua prodotta (`water_heat: 45`,
