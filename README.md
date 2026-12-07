@@ -186,9 +186,17 @@ Opzioni utili in `config:`:
   "lambda" del contratto), `extra` (€/kWh di spread, dispacciamento, rete, oneri
   e accise) e `vat` (IVA in %). Prezzo = (PUN × (1 + losses) + extra) × (1 + vat).
   Le quote fisse e di potenza non dipendono dall'ora e restano fuori;
-  con `mono: sensor.pun_mono_orario` compare un secondo grafico a fascia unica;
+  con `mono: sensor.pun_mono_orario` si imposta il prezzo della tariffa mono
+  oraria. Nel riquadro del costo un selettore fa scegliere tra "Mono oraria" e
+  "A fasce" e viene mostrato un solo grafico; la scelta è ricordata sul
+  dispositivo di chi guarda, e `default: mono` (o `bands`) fissa quella iniziale;
 - `heat_pump:` per la temperatura dell'acqua prodotta dalla pompa di calore
   (`water_heat: 40`, `water_cool: 7`) e per forzare `mode: heat` o `mode: cool`;
+  con `energy: sensor.xxx` (energia elettrica assorbita dalla pompa, in kWh)
+  compare il grafico *Rendimento e consumo elettrico*: barre con i kWh
+  elettrici e linea con il rendimento reale, cioè l'energia termica misurata da
+  tutti i contabilizzatori divisa per quella elettrica, sulle ultime 24 ore o
+  sugli ultimi 30 giorni;
 - `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
   Home Assistant.
 

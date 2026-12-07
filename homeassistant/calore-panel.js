@@ -228,7 +228,14 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .yearnav .ic{width:24px;height:24px}
 .flip{transform:scaleX(-1)}
 .sum{font-size:14px;margin-top:2px}
-.hp .head2{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.hp .head2{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.seg{display:inline-flex;background:#e6eef8;border-radius:11px;padding:3px;gap:2px}
+.seg button{border:0;background:none;font:inherit;font-size:13px;font-weight:700;color:#55617a;padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap}
+.seg button.on{background:#fff;color:#0f1b3d;box-shadow:0 1px 4px rgba(40,90,150,.22)}
+.perf .now{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 4px;text-align:center}
+.perf .now .k{font-size:12px;color:#55617a}
+.perf .now .v{font-size:20px;font-weight:800;white-space:nowrap}
+.perf .note{font-size:12px;color:#7a869c;margin-top:6px;line-height:1.35}
 .hp .now{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 4px;text-align:center}
 .hp .now .k{font-size:12px;color:#55617a}
 .hp .now .v{font-size:20px;font-weight:800;white-space:nowrap}
@@ -255,11 +262,30 @@ class CalorePanel extends HTMLElement {
     this._sig = "";
     this._wx = {};
     this._hpSel = null;
+    this._perf = {};
+    // scelte di chi guarda, ricordate su questo dispositivo
+    this._tariffSel = this._saved("tariff");
+    this._perfSel = this._saved("perf") || "day";
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
       if (yr && !yr.disabled) {
         this._year = parseInt(yr.dataset.year, 10);
+        this._update(true);
+        return;
+      }
+      const tf = ev.target.closest("[data-tariff]");
+      if (tf) {
+        this._tariffSel = tf.dataset.tariff;
+        this._hpSel = null;
+        this._save("tariff", this._tariffSel);
+        this._update(true);
+        return;
+      }
+      const pf = ev.target.closest("[data-perf]");
+      if (pf) {
+        this._perfSel = pf.dataset.perf;
+        this._save("perf", this._perfSel);
         this._update(true);
         return;
       }
@@ -273,6 +299,13 @@ class CalorePanel extends HTMLElement {
       const el = ev.target.closest("[data-go]");
       if (el) this._go(el.dataset.go);
     });
+  }
+
+  _saved(key) {
+    try { return window.localStorage.getItem(`calore.${key}`); } catch (e) { return null; }
+  }
+  _save(key, value) {
+    try { window.localStorage.setItem(`calore.${key}`, value); } catch (e) { /* non indispensabile */ }
   }
 
   // ---- proprietà impostate da Home Assistant
@@ -709,6 +742,140 @@ class CalorePanel extends HTMLElement {
     }
   }
 
+  // tariffa mostrata: scelta di chi guarda, altrimenti tariff.default, altrimenti a fasce
+  _tariffMode() {
+    const sel = this._tariffSel || (this._config.tariff || {}).default;
+    return sel === "mono" ? "mono" : "bands";
+  }
+
+  // Rendimento reale della pompa di calore: energia termica misurata dai
+  // contabilizzatori divisa per l'energia elettrica assorbita (heat_pump.energy).
+  async _loadPerf(period) {
+    const s = (this._perf[period] = this._perf[period] || {});
+    if (s.loading || (s.at && Date.now() - s.at < 600000)) return;
+    const eEl = (this._config.heat_pump || {}).energy;
+    if (!this._demo && (!eEl || !this._hass)) return;
+    s.loading = true;
+    try {
+      const now = new Date();
+      const slots = [];
+      if (period === "hour") {
+        const h0 = new Date(now); h0.setMinutes(0, 0, 0);
+        for (let k = 23; k >= 0; k--) slots.push(new Date(h0.getTime() - k * 3600000));
+      } else {
+        for (let k = 29; k >= 0; k--) slots.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - k));
+      }
+      const key = (d) => (period === "hour"
+        ? Math.floor(d.getTime() / 3600000) : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+      const el = {}, th = {};
+      if (this._demo) {
+        slots.forEach((d, i) => {
+          const w = period === "hour" ? 0.6 + 0.5 * Math.cos(((d.getHours() - 6) / 24) * 2 * Math.PI) ** 2 : 0.7 + 0.3 * Math.sin(i / 3);
+          const e = (period === "hour" ? 2.2 : 46) * w;
+          el[key(d)] = e;
+          th[key(d)] = e * (3.3 + 0.5 * Math.sin(i / 2.3 + 1));
+        });
+      } else {
+        const thermal = this._meters.flatMap((m) => [this._entity(m, "energy"), this._entity(m, "cooling")]).filter(Boolean);
+        const res = await this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: slots[0].toISOString(),
+          statistic_ids: [eEl, ...thermal], period, types: ["change"], units: { energy: "kWh" },
+        });
+        const add = (rows, out) => (rows || []).forEach((r) => {
+          const k = key(new Date(r.start));
+          out[k] = (out[k] || 0) + Math.max(0, r.change || 0);
+        });
+        add(res[eEl], el);
+        for (const id of thermal) add(res[id], th);
+        s.known = !!(res[eEl] && res[eEl].length);
+      }
+      s.data = {
+        slots,
+        el: slots.map((d) => el[key(d)] || 0),
+        th: slots.map((d) => th[key(d)] || 0),
+      };
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: rendimento della pompa di calore non disponibile", err);
+      s.at = Date.now() - 540000;
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  _perfCard(now) {
+    const period = this._perfSel === "hour" ? "hour" : "day";
+    const eEl = (this._config.heat_pump || {}).energy;
+    const head = `<div class="head2"><div class="label">Rendimento e consumo elettrico</div>
+      <div class="seg" role="group" aria-label="Periodo">
+        <button data-perf="hour" class="${period === "hour" ? "on" : ""}">24 ore</button>
+        <button data-perf="day" class="${period === "day" ? "on" : ""}">30 giorni</button>
+      </div></div>`;
+    if (!this._demo && !eEl) {
+      return `<div class="card hp perf">${head}<div class="empty">In attesa del contatore elettrico della pompa di calore.<br>
+        Quando è installato, indica la sua entità di energia in <i>heat_pump.energy</i>.</div></div>`;
+    }
+    this._loadPerf(period);
+    const d = (this._perf[period] || {}).data;
+    if (!d) return `<div class="card hp perf">${head}<div class="empty">Caricamento…</div></div>`;
+    const totEl = d.el.reduce((a, b) => a + b, 0), totTh = d.th.reduce((a, b) => a + b, 0);
+    // rendimento solo dove il consumo elettrico è significativo
+    const minEl = period === "hour" ? 0.2 : 1;
+    const cop = d.el.map((e, i) => (e >= minEl && d.th[i] > 0 ? d.th[i] / e : null));
+    if (!(totEl > 0)) {
+      return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${period === "hour" ? "nelle ultime 24 ore" : "negli ultimi 30 giorni"}</div></div>`;
+    }
+    const W = 340, H = 170, L = 30, R = 26, T = 12, B = 24;
+    const n = d.slots.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.7);
+    const emax = niceMax(Math.max(...d.el) / 4) * 4;
+    const cmax = Math.max(4, Math.ceil(Math.max(0, ...cop.filter((c) => c != null))));
+    const y = (v) => T + (1 - v / emax) * (H - T - B);
+    const yc = (c) => T + (1 - c / cmax) * (H - T - B);
+    const estep = emax / 4, edec = Number.isInteger(estep) ? 0 : estep >= 1 ? 1 : 2;
+    const C_EL = "#3b82d6", C_COP = "#c2410c";
+    let out = "";
+    for (let k = 0; k <= 4; k++) {
+      const v = estep * k, c = (cmax * k) / 4;
+      out += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e3e9f1"/>` +
+        `<text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${fmt(v, edec)}</text>` +
+        `<text x="${W - R + 4}" y="${y(v) + 4}" style="fill:${C_COP}">${fmt(c, Number.isInteger(c) ? 0 : 1)}</text>`;
+    }
+    d.slots.forEach((t, i) => {
+      const cx = L + slotW * (i + 0.5), e = d.el[i];
+      const when = period === "hour" ? `${String(t.getHours()).padStart(2, "0")}:00` : `${t.getDate()} ${MONTHS[t.getMonth()]}`;
+      if (e > 0) {
+        out += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y(e).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, H - B - y(e)).toFixed(1)}" rx="1" fill="${C_EL}"><title>${when} · ${fmt(e, 1)} kWh elettrici · ${fmt(d.th[i], 1)} kWh termici${cop[i] != null ? ` · rendimento ${fmt(cop[i], 2)}` : ""}</title></rect>`;
+      }
+      const label = period === "hour" ? (t.getHours() % 4 ? "" : String(t.getHours()).padStart(2, "0")) : (i % 5 === 4 ? String(t.getDate()) : "");
+      if (label) out += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${label}</text>`;
+    });
+    // linea del rendimento, interrotta dove manca il dato
+    let seg = [];
+    const flush = () => {
+      if (seg.length > 1) out += `<polyline points="${seg.join(" ")}" fill="none" stroke="${C_COP}" stroke-width="2" stroke-linejoin="round"/>`;
+      seg = [];
+    };
+    cop.forEach((c, i) => {
+      if (c == null) { flush(); return; }
+      const cx = (L + slotW * (i + 0.5)).toFixed(1), cy = yc(Math.min(c, cmax)).toFixed(1);
+      seg.push(`${cx},${cy}`);
+      out += `<circle cx="${cx}" cy="${cy}" r="${period === "hour" ? 2.2 : 1.9}" fill="${C_COP}"/>`;
+    });
+    flush();
+    return `<div class="card hp perf">${head}
+      <div class="now">
+        <div><div class="k">Consumo elettrico</div><div class="v">${fmt(totEl, totEl < 100 ? 1 : 0)} kWh</div></div>
+        <div><div class="k">Energia termica</div><div class="v">${fmt(totTh, totTh < 100 ? 1 : 0)} kWh</div></div>
+        <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= minEl && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
+      </div>
+      <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento (scala a destra)</span></div>
+      <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
+      <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
+      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore, ${period === "hour" ? "ora per ora" : "giorno per giorno"}.${this._demo ? " Dati di esempio." : ""}</div>
+    </div>`;
+  }
+
   _hpMode(now) {
     const forced = (this._config.heat_pump || {}).mode;
     if (forced === "heat" || forced === "cool") return forced;
@@ -743,7 +910,10 @@ class CalorePanel extends HTMLElement {
     const mode = this._hpMode(now);
     const wx = this._wx.data;
     const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
-      <div class="small muted">${mono ? "Fascia unica" : "Fasce F1-F3"}</div></div>`;
+      <div class="seg" role="group" aria-label="Tipo di tariffa">
+        <button data-tariff="mono" class="${mono ? "on" : ""}">Mono oraria</button>
+        <button data-tariff="bands" class="${mono ? "" : "on"}">A fasce</button>
+      </div></div>`;
     if (!wx) {
       return `<div class="card hp">${title}<div class="empty">${this._wx.at ? "Previsioni meteo non disponibili" : "Caricamento previsioni…"}</div></div>`;
     }
@@ -805,7 +975,7 @@ class CalorePanel extends HTMLElement {
       <div class="legend">${(mono ? ["F0"] : ["F1", "F2", "F3"]).map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
       <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
         ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
-        ${priced ? (typeof tariff[mono ? "mono" : "f1"] === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : "<b>Prezzi delle fasce di esempio</b>: impostali in <i>tariff</i>."} Tocca una barra per i dettagli.</div>
+        ${priced ? (typeof tariff[mono ? "mono" : "f1"] === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : `<b>${mono ? "Prezzo mono orario" : "Prezzi delle fasce"} di esempio</b>: imposta ${mono ? "<i>tariff.mono</i>" : "<i>tariff.f1</i>, <i>f2</i>, <i>f3</i>"}.`} Tocca una barra per i dettagli.</div>
     </div>`;
   }
 
@@ -875,8 +1045,8 @@ class CalorePanel extends HTMLElement {
       <h2>${esc(cfg.group_title || "Condomini")}</h2>
       <div class="tiles">${tiles.join("")}</div>
       <div class="keys"><span><i style="background:#22c55e"></i>${icon("check")}Regolare</span><span><i style="background:#fbbf24"></i>${icon("battery")}Batteria scarica</span><span><i style="background:#b91c1c"></i>${icon("alert")}Errore</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px #c3cedb"></i>Non collegato</span></div>
-      ${this._hpCard(now)}
-      ${(this._config.tariff || {}).mono != null ? this._hpCard(now, true) : ""}
+      ${this._perfCard(now)}
+      ${this._hpCard(now, this._tariffMode() === "mono")}
       <div class="foot">Aggiornato alle ${time}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
