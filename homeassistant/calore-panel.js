@@ -782,6 +782,7 @@ class CalorePanel extends HTMLElement {
       const key = (d) => (period === "hour"
         ? Math.floor(d.getTime() / 3600000) : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
       const el = {}, th = {};
+      const base = this._demo ? 0 : parseFloat((this._config.heat_pump || {}).base_load) || 0;
       if (this._demo) {
         slots.forEach((d, i) => {
           const w = period === "hour" ? 0.6 + 0.5 * Math.cos(((d.getHours() - 6) / 24) * 2 * Math.PI) ** 2 : 0.7 + 0.3 * Math.sin(i / 3);
@@ -805,7 +806,14 @@ class CalorePanel extends HTMLElement {
       }
       s.data = {
         slots,
-        el: slots.map((d) => el[key(d)] || 0),
+        // base_load (W): carichi fissi sullo stesso contatore ma estranei
+        // all'impianto (luci scale ecc.), tolti in proporzione alle ore trascorse
+        el: slots.map((d) => {
+          const e = el[key(d)] || 0;
+          if (!(e > 0) || !(base > 0)) return e;
+          const end = Math.min(now.getTime(), d.getTime() + (period === "hour" ? 3600000 : 86400000));
+          return Math.max(0, e - (base / 1000) * Math.max(0, (end - d.getTime()) / 3600000));
+        }),
         th: slots.map((d) => th[key(d)] || 0),
       };
       s.at = Date.now();
@@ -893,7 +901,7 @@ class CalorePanel extends HTMLElement {
       <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento (scala a destra)</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
       <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
-      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore, ${period === "hour" ? "ora per ora" : "giorno per giorno"}.${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore e dei circolatori, ${period === "hour" ? "ora per ora" : "giorno per giorno"}.${parseFloat((this._config.heat_pump || {}).base_load) > 0 ? ` Tolti ${fmt(parseFloat(this._config.heat_pump.base_load))} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 
@@ -1027,7 +1035,9 @@ class CalorePanel extends HTMLElement {
     const label = { heat: "Riscaldamento attivo totale", cool: "Raffrescamento attivo totale", idle: "Impianto fermo" }[mode];
     // assorbimento elettrico della pompa di calore e rendimento in questo momento
     const hpc = cfg.heat_pump || {};
-    const elNow = this._demo ? 5.6 : this._kw(hpc.power);
+    const baseKw = (parseFloat(hpc.base_load) || 0) / 1000;
+    const elRaw = this._demo ? 5.6 : this._kw(hpc.power);
+    const elNow = elRaw == null ? null : Math.max(0, elRaw - (this._demo ? 0 : baseKw));
     let elLine = "";
     if (elNow != null) {
       const copNow = elNow >= 0.3 && total > 0 ? total / elNow : null;

@@ -202,7 +202,10 @@ Opzioni utili in `config:`:
   compare il picco del mese nel quarto d'ora. Quest'ultimo sensore è definito
   in `homeassistant/packages/picco_potenza.yaml`, da copiare nella cartella
   `packages` di Home Assistant: registra la potenza media più alta su un
-  quarto d'ora nel mese e conserva il valore del mese precedente;
+  quarto d'ora nel mese e conserva il valore del mese precedente; con
+  `base_load: 110` (W) si tolgono dal consumo elettrico i carichi fissi che
+  stanno sullo stesso contatore ma non fanno parte dell'impianto (luci delle
+  scale e simili), così il rendimento riguarda solo pompa di calore e circolatori;
 - `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
   Home Assistant.
 
