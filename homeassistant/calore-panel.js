@@ -781,7 +781,7 @@ class CalorePanel extends HTMLElement {
       }
       const key = (d) => (period === "hour"
         ? Math.floor(d.getTime() / 3600000) : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
-      const el = {}, th = {};
+      const el = {}, th = {}, known = {};
       const base = this._demo ? 0 : parseFloat((this._config.heat_pump || {}).base_load) || 0;
       if (this._demo) {
         slots.forEach((d, i) => {
@@ -801,6 +801,7 @@ class CalorePanel extends HTMLElement {
           out[k] = (out[k] || 0) + Math.max(0, r.change || 0);
         });
         add(res[eEl], el);
+        for (const r of res[eEl] || []) known[key(new Date(r.start))] = true;
         for (const id of thermal) add(res[id], th);
         s.known = !!(res[eEl] && res[eEl].length);
       }
@@ -815,6 +816,8 @@ class CalorePanel extends HTMLElement {
           return Math.max(0, e - (base / 1000) * Math.max(0, (end - d.getTime()) / 3600000));
         }),
         th: slots.map((d) => th[key(d)] || 0),
+        // primo intervallo in cui il contatore elettrico ha dati
+        first: this._demo ? 0 : slots.findIndex((d) => known[key(d)]),
       };
       s.at = Date.now();
     } catch (err) {
@@ -841,10 +844,23 @@ class CalorePanel extends HTMLElement {
     this._loadPerf(period);
     const d = (this._perf[period] || {}).data;
     if (!d) return `<div class="card hp perf">${head}<div class="empty">Caricamento…</div></div>`;
-    const totEl = d.el.reduce((a, b) => a + b, 0), totTh = d.th.reduce((a, b) => a + b, 0);
+    // Tutto si calcola da quando esiste la misura elettrica: il calore
+    // misurato prima non ha un consumo con cui confrontarlo.
+    const first = d.first < 0 ? d.slots.length : d.first;
+    const sumFrom = (a) => a.reduce((t, v, i) => (i >= first ? t + v : t), 0);
+    const totEl = sumFrom(d.el), totTh = sumFrom(d.th);
     // rendimento solo dove il consumo elettrico è significativo
     const minEl = period === "hour" ? 0.2 : 1;
-    const cop = d.el.map((e, i) => (e >= minEl && d.th[i] > 0 ? d.th[i] / e : null));
+    // 30 giorni: rendimento di ciascun giorno. 24 ore: rendimento progressivo
+    // dall'inizio del periodo, perché con l'accumulo il calore prelevato in
+    // un'ora non corrisponde a quello prodotto nella stessa ora.
+    let cumEl = 0, cumTh = 0;
+    const cop = d.el.map((e, i) => {
+      if (i < first) return null;
+      if (period === "day") return e >= minEl ? d.th[i] / e : null;
+      cumEl += e; cumTh += d.th[i];
+      return cumEl >= 1 ? cumTh / cumEl : null;
+    });
     if (!(totEl > 0)) {
       return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${period === "hour" ? "nelle ultime 24 ore" : "negli ultimi 30 giorni"}</div></div>`;
     }
@@ -857,7 +873,7 @@ class CalorePanel extends HTMLElement {
     const W = 340, H = 170, L = 30, R = 26, T = 12, B = 24;
     const n = d.slots.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.7);
     const emax = niceMax(Math.max(...d.el) / 4) * 4;
-    const cmax = Math.max(4, Math.ceil(Math.max(0, ...cop.filter((c) => c != null))));
+    const cmax = Math.min(8, Math.max(4, Math.ceil(Math.max(0, ...cop.filter((c) => c != null)))));
     const y = (v) => T + (1 - v / emax) * (H - T - B);
     const yc = (c) => T + (1 - c / cmax) * (H - T - B);
     const estep = emax / 4, edec = Number.isInteger(estep) ? 0 : estep >= 1 ? 1 : 2;
@@ -898,10 +914,10 @@ class CalorePanel extends HTMLElement {
         <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= minEl && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
       </div>
       ${peakLine}
-      <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento (scala a destra)</span></div>
+      <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento ${period === "hour" ? "progressivo " : ""}(scala a destra)</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
       <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
-      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore e dei circolatori, ${period === "hour" ? "ora per ora" : "giorno per giorno"}.${parseFloat((this._config.heat_pump || {}).base_load) > 0 ? ` Tolti ${fmt(parseFloat(this._config.heat_pump.base_load))} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore e dei circolatori. ${period === "hour" ? "La linea è il rendimento progressivo dall'inizio del periodo: con l'accumulo, il calore prelevato in un'ora non coincide con quello prodotto nella stessa ora." : "La linea è il rendimento di ciascun giorno."}${first > 0 && first < d.slots.length ? ` Dati elettrici disponibili ${period === "hour" ? `dalle ${String(d.slots[first].getHours()).padStart(2, "0")}:00` : `dal ${d.slots[first].getDate()} ${MONTHS[d.slots[first].getMonth()]}`}: totali e rendimento partono da lì.` : ""}${parseFloat((this._config.heat_pump || {}).base_load) > 0 ? ` Tolti ${fmt(parseFloat(this._config.heat_pump.base_load))} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 
@@ -1035,13 +1051,13 @@ class CalorePanel extends HTMLElement {
     const label = { heat: "Riscaldamento attivo totale", cool: "Raffrescamento attivo totale", idle: "Impianto fermo" }[mode];
     // assorbimento elettrico della pompa di calore e rendimento in questo momento
     const hpc = cfg.heat_pump || {};
-    const baseKw = (parseFloat(hpc.base_load) || 0) / 1000;
-    const elRaw = this._demo ? 5.6 : this._kw(hpc.power);
-    const elNow = elRaw == null ? null : Math.max(0, elRaw - (this._demo ? 0 : baseKw));
+    // Solo l'assorbimento: con l'accumulo la pompa di calore si accende e si
+    // spegne indipendentemente dal calore prelevato in quel momento, quindi un
+    // rendimento istantaneo non avrebbe significato.
+    const elNow = this._demo ? 5.6 : this._kw(hpc.power);
     let elLine = "";
     if (elNow != null) {
-      const copNow = elNow >= 0.3 && total > 0 ? total / elNow : null;
-      elLine = `<div class="elnow">${icon("bolt")}Assorbimento elettrico <b>${fmt(elNow, 1)} kW</b>${copNow != null ? ` · rendimento <b>${fmt(copNow, 2)}</b>` : ""}</div>`;
+      elLine = `<div class="elnow">${icon("bolt")}Assorbimento elettrico istantaneo <b>${fmt(elNow, 1)} kW</b></div>`;
     }
     this._loadMonth();
     const md = this._month.data;
