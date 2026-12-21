@@ -1,0 +1,64 @@
+# Picco di potenza prelevata nel quarto d'ora, mese per mese.
+#
+# È il valore su cui si calcola la quota potenza in bolletta: la media più alta
+# registrata in un quarto d'ora (xx:00, xx:15, xx:30, xx:45) nel mese.
+#
+# Installazione: copia questo file nella cartella "packages" della
+# configurazione di Home Assistant e riavvia. Richiede in configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Sorgente: la potenza media sui 15 minuti del contatore. Viene letta allo
+# scoccare di ogni quarto d'ora, quando rappresenta il quarto appena concluso.
+# Il risultato è sempre in kW, anche se la sorgente è in W.
+
+template:
+  - trigger:
+      - trigger: time_pattern
+        minutes: "/15"
+    sensor:
+      - name: "Picco potenza quarto orario mese"
+        unique_id: picco_potenza_quarto_orario_mese
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        icon: mdi:chart-bell-curve
+        # Alla mezzanotte del primo giorno del mese il quarto appena concluso
+        # (23:45-24:00) appartiene ancora al mese precedente: lo si chiude lì
+        # e si riparte da zero.
+        state: >
+          {% set src = 'sensor.tecnologico_alfa_san_marco_potenza_importata_media_15m' %}
+          {% set k = 0.001 if state_attr(src, 'unit_of_measurement') == 'W' else 1 %}
+          {% set new = (states(src) | float(0)) * k %}
+          {% set old = this.state | float(0) %}
+          {% set first = now().day == 1 and now().hour == 0 and now().minute == 0 %}
+          {{ 0 if first else ([old, new] | max | round(3)) }}
+        attributes:
+          # momento in cui è stato registrato il picco del mese in corso
+          raggiunto_il: >
+            {% set src = 'sensor.tecnologico_alfa_san_marco_potenza_importata_media_15m' %}
+            {% set k = 0.001 if state_attr(src, 'unit_of_measurement') == 'W' else 1 %}
+            {% set new = (states(src) | float(0)) * k %}
+            {% set old = this.state | float(0) %}
+            {% set first = now().day == 1 and now().hour == 0 and now().minute == 0 %}
+            {% if first %}{{ none }}
+            {% elif new > old %}{{ (now() - timedelta(minutes=15)).strftime('%d/%m/%Y %H:%M') }}
+            {% else %}{{ this.attributes.raggiunto_il | default(none) }}{% endif %}
+          # picco definitivo del mese appena chiuso, da usare per la bolletta
+          mese_precedente: >
+            {% set src = 'sensor.tecnologico_alfa_san_marco_potenza_importata_media_15m' %}
+            {% set k = 0.001 if state_attr(src, 'unit_of_measurement') == 'W' else 1 %}
+            {% set new = (states(src) | float(0)) * k %}
+            {% set old = this.state | float(0) %}
+            {% set first = now().day == 1 and now().hour == 0 and now().minute == 0 %}
+            {% if first %}{{ [old, new] | max | round(3) }}
+            {% else %}{{ this.attributes.mese_precedente | default(none) }}{% endif %}
+          mese_precedente_raggiunto_il: >
+            {% set src = 'sensor.tecnologico_alfa_san_marco_potenza_importata_media_15m' %}
+            {% set k = 0.001 if state_attr(src, 'unit_of_measurement') == 'W' else 1 %}
+            {% set new = (states(src) | float(0)) * k %}
+            {% set old = this.state | float(0) %}
+            {% set first = now().day == 1 and now().hour == 0 and now().minute == 0 %}
+            {% if first and new > old %}{{ (now() - timedelta(minutes=15)).strftime('%d/%m/%Y %H:%M') }}
+            {% elif first %}{{ this.attributes.raggiunto_il | default(none) }}
+            {% else %}{{ this.attributes.mese_precedente_raggiunto_il | default(none) }}{% endif %}

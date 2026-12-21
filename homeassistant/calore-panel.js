@@ -30,6 +30,7 @@ const ICON = {
   home: '<path d="M3 11.2 12 3l9 8.2V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/>',
   building: '<path d="M5 21V8l7-4 7 4v13M3 21h18M9 11h2M13 11h2M9 15h2M13 15h2M11 21v-3h2v3"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
+  bolt: '<path d="M13 3 5 13.5h6L10.5 21 19 10h-6z"/>',
   battery: '<path d="M3 8h15v8H3zM18 10.5h2.5v3H18"/>',
   alert: '<path d="M12 4 2.5 20h19zM12 10v5M12 17.6v.2"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -229,6 +230,11 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .flip{transform:scaleX(-1)}
 .sum{font-size:14px;margin-top:2px}
 .hp .head2{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.elnow{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:8px;font-size:14.5px;color:#55617a}
+.elnow .ic{width:17px;height:17px;color:#3b82d6}
+.elnow b{color:#0f1b3d}
+.perf .peak{font-size:13.5px;color:#55617a;margin:2px 0 6px;text-align:center}
+.perf .peak b{color:#0f1b3d}
 .seg{display:inline-flex;background:#e6eef8;border-radius:11px;padding:3px;gap:2px}
 .seg button{border:0;background:none;font:inherit;font-size:13px;font-weight:700;color:#55617a;padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap}
 .seg button.on{background:#fff;color:#0f1b3d;box-shadow:0 1px 4px rgba(40,90,150,.22)}
@@ -742,6 +748,14 @@ class CalorePanel extends HTMLElement {
     }
   }
 
+  // valore in kW di un'entità di potenza (in W o in kW), null se non disponibile
+  _kw(entity) {
+    const st = entity && this._hass ? this._hass.states[entity] : null;
+    const v = st ? parseFloat(st.state) : NaN;
+    if (Number.isNaN(v)) return null;
+    return (st.attributes.unit_of_measurement || "kW") === "W" ? v / 1000 : v;
+  }
+
   // tariffa mostrata: scelta di chi guarda, altrimenti tariff.default, altrimenti a fasce
   _tariffMode() {
     const sel = this._tariffSel || (this._config.tariff || {}).default;
@@ -826,6 +840,12 @@ class CalorePanel extends HTMLElement {
     if (!(totEl > 0)) {
       return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${period === "hour" ? "nelle ultime 24 ore" : "negli ultimi 30 giorni"}</div></div>`;
     }
+    // picco di potenza media sul quarto d'ora nel mese (quota potenza in bolletta)
+    const peakId = (this._config.heat_pump || {}).peak;
+    const peak = this._demo ? 9.8 : this._kw(peakId);
+    const peakAt = this._demo ? "12/12/2026 07:15" : ((this._hass && this._hass.states[peakId]) || { attributes: {} }).attributes.raggiunto_il;
+    const peakLine = peak != null
+      ? `<div class="peak">Picco del mese nel quarto d'ora: <b>${fmt(peak, 2)} kW</b>${peakAt && peakAt !== "None" ? ` (${esc(peakAt)})` : ""}</div>` : "";
     const W = 340, H = 170, L = 30, R = 26, T = 12, B = 24;
     const n = d.slots.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.7);
     const emax = niceMax(Math.max(...d.el) / 4) * 4;
@@ -869,6 +889,7 @@ class CalorePanel extends HTMLElement {
         <div><div class="k">Energia termica</div><div class="v">${fmt(totTh, totTh < 100 ? 1 : 0)} kWh</div></div>
         <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= minEl && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
       </div>
+      ${peakLine}
       <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento (scala a destra)</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
       <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
@@ -1004,6 +1025,14 @@ class CalorePanel extends HTMLElement {
     const heat = modes.filter((x) => x === "heat").length, cool = modes.filter((x) => x === "cool").length;
     const mode = heat + cool === 0 ? "idle" : heat >= cool ? "heat" : "cool";
     const label = { heat: "Riscaldamento attivo totale", cool: "Raffrescamento attivo totale", idle: "Impianto fermo" }[mode];
+    // assorbimento elettrico della pompa di calore e rendimento in questo momento
+    const hpc = cfg.heat_pump || {};
+    const elNow = this._demo ? 5.6 : this._kw(hpc.power);
+    let elLine = "";
+    if (elNow != null) {
+      const copNow = elNow >= 0.3 && total > 0 ? total / elNow : null;
+      elLine = `<div class="elnow">${icon("bolt")}Assorbimento elettrico <b>${fmt(elNow, 1)} kW</b>${copNow != null ? ` · rendimento <b>${fmt(copNow, 2)}</b>` : ""}</div>`;
+    }
     this._loadMonth();
     const md = this._month.data;
     const sumOf = (k) => {
@@ -1032,7 +1061,8 @@ class CalorePanel extends HTMLElement {
       </div>
       <div class="card total"><div><div class="label">Potenza termica totale</div>
         <div class="big">${fmt(total, 1)} kW</div>
-        <div class="status ${mode}">${icon(mode === "cool" ? "snow" : "heat")}${label}</div></div>
+        <div class="status ${mode}">${icon(mode === "cool" ? "snow" : "heat")}${label}</div>
+        ${elLine}</div>
         <button class="yearbtn" data-go="annuale" aria-label="Consumi annuali">${icon("chart")}Annuale</button></div>
       <div class="row">
         <div class="card mini"><div class="k"><span class="heat">${icon("heat")}</span>Energia<span class="mo">· ${month}</span></div>
@@ -1201,6 +1231,11 @@ class CalorePanel extends HTMLElement {
         const st = id && this._hass.states[id];
         sig += `|${st ? st.state + st.last_updated : ""}`;
       }
+    }
+    const hpCfg = this._config.heat_pump || {};
+    for (const k of ["power", "peak"]) {
+      const st = hpCfg[k] && this._hass && this._hass.states[hpCfg[k]];
+      if (st) sig += `|${st.state}`;
     }
     const tf = this._config.tariff || {};
     for (const k of ["f1", "f2", "f3", "mono", "extra", "vat", "losses"]) {
