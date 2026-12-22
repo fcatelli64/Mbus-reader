@@ -230,7 +230,20 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .flip{transform:scaleX(-1)}
 .sum{font-size:14px;margin-top:2px}
 .hp .head2{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.elnow{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:8px;font-size:14.5px;color:#55617a}
+.elnow{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-top:8px;font-size:14.5px;color:#55617a;
+  background:#eef4fb;border:0;border-radius:11px;padding:7px 10px;font-family:inherit;cursor:pointer;text-align:left}
+.elnow:active{transform:scale(.98)}
+.elnow .go{margin-left:2px;color:#3d6f9e}
+.pnav{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:8px;font-size:15px;font-weight:800}
+.pnav span{min-width:150px;text-align:center}
+.pnav button{background:#eef4fb;border:0;border-radius:10px;width:34px;height:34px;cursor:pointer;color:#0f1b3d;display:flex;align-items:center;justify-content:center}
+.pnav button:disabled{opacity:.35;cursor:default}
+.pnav .ic{width:20px;height:20px}
+.pnav .ic.flip{transform:scaleX(-1)}
+.perf .warn{display:flex;gap:8px;align-items:flex-start;background:#fff4d6;box-shadow:inset 0 0 0 1.5px #f0bf45;border-radius:12px;padding:8px 10px;margin:6px 0;font-size:12.5px;line-height:1.35;color:#5b4300}
+.perf .warn .ic{width:20px;height:20px;color:#a16207;flex:none;margin-top:1px}
+.row3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.row3 .mini{padding:12px 6px}.row3 .v{font-size:19px;font-weight:800;white-space:nowrap}.row3 .k{font-size:12.5px;color:#55617a}
 .elnow .ic{width:17px;height:17px;color:#3b82d6}
 .elnow b{color:#0f1b3d}
 .perf .peak{font-size:13.5px;color:#55617a;margin:2px 0 6px;text-align:center}
@@ -272,6 +285,8 @@ class CalorePanel extends HTMLElement {
     // scelte di chi guarda, ricordate su questo dispositivo
     this._tariffSel = this._saved("tariff");
     this._perfSel = this._saved("perf") || "day";
+    this._perfOff = 0;
+    this._elp = {};
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
@@ -288,9 +303,16 @@ class CalorePanel extends HTMLElement {
         this._update(true);
         return;
       }
+      const po = ev.target.closest("[data-poff]");
+      if (po && !po.disabled) {
+        this._perfOff = Math.min(0, (this._perfOff || 0) + parseInt(po.dataset.poff, 10));
+        this._update(true);
+        return;
+      }
       const pf = ev.target.closest("[data-perf]");
       if (pf) {
         this._perfSel = pf.dataset.perf;
+        this._perfOff = 0;
         this._save("perf", this._perfSel);
         this._update(true);
         return;
@@ -764,65 +786,124 @@ class CalorePanel extends HTMLElement {
 
   // Rendimento reale della pompa di calore: energia termica misurata dai
   // contabilizzatori divisa per l'energia elettrica assorbita (heat_pump.energy).
-  async _loadPerf(period) {
-    const s = (this._perf[period] = this._perf[period] || {});
-    if (s.loading || (s.at && Date.now() - s.at < 600000)) return;
+  // intervalli mostrati nel riquadro del rendimento.
+  // view: "hour" (24 ore), "day" (30 giorni / mese), "year" (gen-dic).
+  // off = 0 periodo corrente; -1, -2... periodi precedenti (giorno, mese, anno).
+  _perfWindow(view, off, now) {
+    const H = 3600000;
+    if (view === "hour") {
+      let slots, label;
+      if (off === 0) {
+        const h0 = new Date(now); h0.setMinutes(0, 0, 0);
+        slots = Array.from({ length: 24 }, (_, k) => new Date(h0.getTime() - (23 - k) * H));
+        label = "Ultime 24 ore";
+      } else {
+        const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+        slots = Array.from({ length: 24 }, (_, k) => new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), k));
+        label = cap(d0.toLocaleDateString("it-IT", { weekday: "short", day: "numeric", month: "long" }));
+      }
+      return { slots, label, stat: "hour", key: (d) => Math.floor(d.getTime() / H),
+        end: (d) => new Date(d.getTime() + H), tick: (d) => (d.getHours() % 4 ? "" : String(d.getHours()).padStart(2, "0")),
+        name: (d) => `${String(d.getHours()).padStart(2, "0")}:00` };
+    }
+    if (view === "day") {
+      let slots, label;
+      if (off === 0) {
+        slots = Array.from({ length: 30 }, (_, k) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - (29 - k)));
+        label = "Ultimi 30 giorni";
+      } else {
+        const m0 = new Date(now.getFullYear(), now.getMonth() + off, 1);
+        const n = new Date(m0.getFullYear(), m0.getMonth() + 1, 0).getDate();
+        slots = Array.from({ length: n }, (_, k) => new Date(m0.getFullYear(), m0.getMonth(), k + 1));
+        label = cap(m0.toLocaleDateString("it-IT", { month: "long", year: "numeric" }));
+      }
+      return { slots, label, stat: "day", key: (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`,
+        end: (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1),
+        tick: (d, k) => (off === 0 ? (k % 5 === 4 ? String(d.getDate()) : "") : (d.getDate() === 1 || d.getDate() % 5 === 0 ? String(d.getDate()) : "")),
+        name: (d) => `${d.getDate()} ${MONTHS[d.getMonth()]}` };
+    }
+    const y = now.getFullYear() + off;
+    return { slots: Array.from({ length: 12 }, (_, k) => new Date(y, k, 1)), label: String(y), stat: "month",
+      key: (d) => `${d.getFullYear()}-${d.getMonth()}`, end: (d) => new Date(d.getFullYear(), d.getMonth() + 1, 1),
+      tick: (d) => MONTHS[d.getMonth()], name: (d) => `${MONTHS[d.getMonth()]} ${d.getFullYear()}` };
+  }
+
+  async _loadPerf(view, off) {
+    const id = `${view}|${off}`;
+    const s = (this._perf[id] = this._perf[id] || {});
+    // i periodi passati non cambiano più: si rileggono di rado
+    if (s.loading || (s.at && Date.now() - s.at < (off === 0 ? 600000 : 3600000))) return;
     const eEl = (this._config.heat_pump || {}).energy;
     if (!this._demo && (!eEl || !this._hass)) return;
     s.loading = true;
     try {
       const now = new Date();
-      const slots = [];
-      if (period === "hour") {
-        const h0 = new Date(now); h0.setMinutes(0, 0, 0);
-        for (let k = 23; k >= 0; k--) slots.push(new Date(h0.getTime() - k * 3600000));
-      } else {
-        for (let k = 29; k >= 0; k--) slots.push(new Date(now.getFullYear(), now.getMonth(), now.getDate() - k));
-      }
-      const key = (d) => (period === "hour"
-        ? Math.floor(d.getTime() / 3600000) : `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
-      const el = {}, th = {}, known = {};
+      const w = this._perfWindow(view, off, now);
+      const slots = w.slots, H = 3600000;
+      // per la media mobile servono anche le 24 ore prima del primo intervallo
+      const lead = view === "hour" ? Array.from({ length: 24 }, (_, k) => new Date(slots[0].getTime() - (24 - k) * H)) : [];
+      const all = [...lead, ...slots];
+      const el = {}, th = {}, known = {}, rows = {};
       const base = this._demo ? 0 : parseFloat((this._config.heat_pump || {}).base_load) || 0;
+      const meters = this._meters;
       if (this._demo) {
-        slots.forEach((d, i) => {
-          const w = period === "hour" ? 0.6 + 0.5 * Math.cos(((d.getHours() - 6) / 24) * 2 * Math.PI) ** 2 : 0.7 + 0.3 * Math.sin(i / 3);
-          const e = (period === "hour" ? 2.2 : 46) * w;
-          el[key(d)] = e;
-          th[key(d)] = e * (3.3 + 0.5 * Math.sin(i / 2.3 + 1));
+        all.forEach((d, i) => {
+          if (d > now) return;
+          const wv = view === "hour" ? 0.25 + 0.9 * Math.max(0, Math.sin(((d.getHours() - 4) / 24) * 2 * Math.PI)) ** 2 + (d.getHours() > 17 ? 0.6 : 0)
+            : view === "day" ? 0.7 + 0.3 * Math.sin(i / 3) : [1, 0.9, 0.7, 0.35, 0.1, 0.25, 0.4, 0.38, 0.15, 0.3, 0.7, 0.95][d.getMonth()];
+          const e = (view === "hour" ? 2.4 : view === "day" ? 46 : 1250) * wv;
+          el[w.key(d)] = e; known[w.key(d)] = true;
+          th[w.key(d)] = e * (3.3 + 0.5 * Math.sin(i / 2.3 + 1));
         });
+        meters.forEach((m) => { rows[m.id] = all.length; });
       } else {
-        const thermal = this._meters.flatMap((m) => [this._entity(m, "energy"), this._entity(m, "cooling")]).filter(Boolean);
+        const ids = meters.map((m) => [m, [this._entity(m, "energy"), this._entity(m, "cooling")].filter(Boolean)]);
         const res = await this._hass.callWS({
-          type: "recorder/statistics_during_period", start_time: slots[0].toISOString(),
-          statistic_ids: [eEl, ...thermal], period, types: ["change"], units: { energy: "kWh" },
+          type: "recorder/statistics_during_period", start_time: all[0].toISOString(),
+          end_time: w.end(slots[slots.length - 1]).toISOString(),
+          statistic_ids: [eEl, ...ids.flatMap(([, e]) => e)], period: w.stat, types: ["change"], units: { energy: "kWh" },
         });
-        const add = (rows, out) => (rows || []).forEach((r) => {
-          const k = key(new Date(r.start));
-          out[k] = (out[k] || 0) + Math.max(0, r.change || 0);
-        });
-        add(res[eEl], el);
-        for (const r of res[eEl] || []) known[key(new Date(r.start))] = true;
-        for (const id of thermal) add(res[id], th);
-        s.known = !!(res[eEl] && res[eEl].length);
+        for (const r of res[eEl] || []) {
+          const k = w.key(new Date(r.start));
+          el[k] = (el[k] || 0) + Math.max(0, r.change || 0);
+          known[k] = true;
+        }
+        for (const [m, list] of ids) {
+          const seen = {};
+          for (const e of list) {
+            for (const r of res[e] || []) {
+              const k = w.key(new Date(r.start));
+              th[k] = (th[k] || 0) + Math.max(0, r.change || 0);
+              seen[k] = true;
+            }
+          }
+          rows[m.id] = seen; // intervalli in cui il contabilizzatore ha trasmesso
+        }
       }
-      s.data = {
-        slots,
-        // base_load (W): carichi fissi sullo stesso contatore ma estranei
-        // all'impianto (luci scale ecc.), tolti in proporzione alle ore trascorse
-        el: slots.map((d) => {
-          const e = el[key(d)] || 0;
-          if (!(e > 0) || !(base > 0)) return e;
-          const end = Math.min(now.getTime(), d.getTime() + (period === "hour" ? 3600000 : 86400000));
-          return Math.max(0, e - (base / 1000) * Math.max(0, (end - d.getTime()) / 3600000));
-        }),
-        th: slots.map((d) => th[key(d)] || 0),
-        // primo intervallo in cui il contatore elettrico ha dati
-        first: this._demo ? 0 : slots.findIndex((d) => known[key(d)]),
+      // base_load (W): carichi fissi sullo stesso contatore ma estranei
+      // all'impianto (luci scale ecc.), tolti in proporzione alle ore trascorse
+      const net = (d) => {
+        const e = el[w.key(d)] || 0;
+        if (!(e > 0) || !(base > 0)) return e;
+        const end = Math.min(now.getTime(), w.end(d).getTime());
+        return Math.max(0, e - (base / 1000) * Math.max(0, (end - d.getTime()) / H));
       };
+      const pack = (list) => ({
+        el: list.map(net), th: list.map((d) => th[w.key(d)] || 0), known: list.map((d) => !!known[w.key(d)]),
+      });
+      const cur = pack(slots);
+      // contabilizzatori che non hanno trasmesso per tutto il periodo utile
+      const useful = slots.filter((d, i) => cur.known[i] && d <= now);
+      const missing = this._demo ? [] : meters.filter((m) => {
+        const seen = rows[m.id] || {};
+        const got = useful.filter((d) => seen[w.key(d)]).length;
+        return useful.length > 0 && got < useful.length * 0.9;
+      }).map((m) => m.name);
+      s.data = { ...cur, slots, lead: pack(lead), label: w.label, missing, sending: meters.length - missing.length, win: w };
       s.at = Date.now();
     } catch (err) {
       console.error("calore-panel: rendimento della pompa di calore non disponibile", err);
-      s.at = Date.now() - 540000;
+      s.at = Date.now() - (off === 0 ? 540000 : 3540000);
     } finally {
       s.loading = false;
       this._update(true);
@@ -830,46 +911,63 @@ class CalorePanel extends HTMLElement {
   }
 
   _perfCard(now) {
-    const period = this._perfSel === "hour" ? "hour" : "day";
+    const view = ["hour", "day", "year"].includes(this._perfSel) ? this._perfSel : "day";
+    const off = this._perfOff || 0;
     const eEl = (this._config.heat_pump || {}).energy;
+    const w = this._perfWindow(view, off, now);
     const head = `<div class="head2"><div class="label">Rendimento e consumo elettrico</div>
       <div class="seg" role="group" aria-label="Periodo">
-        <button data-perf="hour" class="${period === "hour" ? "on" : ""}">24 ore</button>
-        <button data-perf="day" class="${period === "day" ? "on" : ""}">30 giorni</button>
-      </div></div>`;
+        <button data-perf="hour" class="${view === "hour" ? "on" : ""}">24 ore</button>
+        <button data-perf="day" class="${view === "day" ? "on" : ""}">30 giorni</button>
+        <button data-perf="year" class="${view === "year" ? "on" : ""}">Anno</button>
+      </div></div>
+      <div class="pnav">
+        <button data-poff="-1" aria-label="Periodo precedente">${icon("chevron", "flip")}</button>
+        <span>${esc(w.label)}</span>
+        <button data-poff="1" aria-label="Periodo successivo" ${off >= 0 ? "disabled" : ""}>${icon("chevron")}</button>
+      </div>`;
     if (!this._demo && !eEl) {
       return `<div class="card hp perf">${head}<div class="empty">In attesa del contatore elettrico della pompa di calore.<br>
         Quando è installato, indica la sua entità di energia in <i>heat_pump.energy</i>.</div></div>`;
     }
-    this._loadPerf(period);
-    const d = (this._perf[period] || {}).data;
+    this._loadPerf(view, off);
+    const d = (this._perf[`${view}|${off}`] || {}).data;
     if (!d) return `<div class="card hp perf">${head}<div class="empty">Caricamento…</div></div>`;
     // Tutto si calcola da quando esiste la misura elettrica: il calore
     // misurato prima non ha un consumo con cui confrontarlo.
-    const first = d.first < 0 ? d.slots.length : d.first;
+    let first = d.known.indexOf(true);
+    if (first < 0) first = d.slots.length;
     const sumFrom = (a) => a.reduce((t, v, i) => (i >= first ? t + v : t), 0);
     const totEl = sumFrom(d.el), totTh = sumFrom(d.th);
-    // rendimento solo dove il consumo elettrico è significativo
-    const minEl = period === "hour" ? 0.2 : 1;
-    // 30 giorni: rendimento di ciascun giorno. 24 ore: rendimento progressivo
-    // dall'inizio del periodo, perché con l'accumulo il calore prelevato in
-    // un'ora non corrisponde a quello prodotto nella stessa ora.
-    let cumEl = 0, cumTh = 0;
-    const cop = d.el.map((e, i) => {
-      if (i < first) return null;
-      if (period === "day") return e >= minEl ? d.th[i] / e : null;
-      cumEl += e; cumTh += d.th[i];
-      return cumEl >= 1 ? cumTh / cumEl : null;
-    });
+    const periodName = view === "hour" ? (off ? "in questo giorno" : "nelle ultime 24 ore") : view === "day" ? (off ? "in questo mese" : "negli ultimi 30 giorni") : "in questo anno";
     if (!(totEl > 0)) {
-      return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${period === "hour" ? "nelle ultime 24 ore" : "negli ultimi 30 giorni"}</div></div>`;
+      return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${periodName}</div></div>`;
+    }
+    // Linea del rendimento.
+    // 24 ore: media mobile, ogni punto è calore ÷ elettricità delle 24 ore che
+    //   lo precedono, così accumulo e cicli di accensione non la falsano.
+    // 30 giorni / anno: rendimento di ciascun giorno / mese.
+    let cop;
+    if (view === "hour") {
+      const el = [...d.lead.el, ...d.el], th = [...d.lead.th, ...d.th], kn = [...d.lead.known, ...d.known];
+      cop = d.slots.map((t, i) => {
+        if (t > now) return null;
+        let e = 0, h = 0, n = 0;
+        for (let k = i + 1; k <= i + 24; k++) if (kn[k]) { e += el[k]; h += th[k]; n++; }
+        return n >= 6 && e >= 2 ? h / e : null;
+      });
+    } else {
+      const minEl = view === "day" ? 1 : 10;
+      cop = d.el.map((e, i) => (i >= first && e >= minEl ? d.th[i] / e : null));
     }
     // picco di potenza media sul quarto d'ora nel mese (quota potenza in bolletta)
     const peakId = (this._config.heat_pump || {}).peak;
     const peak = this._demo ? 9.8 : this._kw(peakId);
     const peakAt = this._demo ? "12/12/2026 07:15" : ((this._hass && this._hass.states[peakId]) || { attributes: {} }).attributes.raggiunto_il;
-    const peakLine = peak != null
+    const peakLine = peak != null && off === 0
       ? `<div class="peak">Picco del mese nel quarto d'ora: <b>${fmt(peak, 2)} kW</b>${peakAt && peakAt !== "None" ? ` (${esc(peakAt)})` : ""}</div>` : "";
+    const warn = d.missing.length
+      ? `<div class="warn">${icon("alert")}<div><b>Rendimento non affidabile.</b> ${d.missing.length === 1 ? "Un contabilizzatore non ha" : `${d.missing.length} contabilizzatori non hanno`} trasmesso per tutto il periodo (${d.missing.map(esc).join(", ")}): il calore misurato è inferiore a quello reale, quindi il rendimento risulta più basso.</div></div>` : "";
     const W = 340, H = 170, L = 30, R = 26, T = 12, B = 24;
     const n = d.slots.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.7);
     const emax = niceMax(Math.max(...d.el) / 4) * 4;
@@ -887,11 +985,10 @@ class CalorePanel extends HTMLElement {
     }
     d.slots.forEach((t, i) => {
       const cx = L + slotW * (i + 0.5), e = d.el[i];
-      const when = period === "hour" ? `${String(t.getHours()).padStart(2, "0")}:00` : `${t.getDate()} ${MONTHS[t.getMonth()]}`;
       if (e > 0) {
-        out += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y(e).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, H - B - y(e)).toFixed(1)}" rx="1" fill="${C_EL}"><title>${when} · ${fmt(e, 1)} kWh elettrici · ${fmt(d.th[i], 1)} kWh termici${cop[i] != null ? ` · rendimento ${fmt(cop[i], 2)}` : ""}</title></rect>`;
+        out += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${y(e).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1.5, H - B - y(e)).toFixed(1)}" rx="1" fill="${C_EL}"><title>${d.win.name(t)} · ${fmt(e, 1)} kWh elettrici · ${fmt(d.th[i], 1)} kWh termici${cop[i] != null ? ` · rendimento ${fmt(cop[i], 2)}` : ""}</title></rect>`;
       }
-      const label = period === "hour" ? (t.getHours() % 4 ? "" : String(t.getHours()).padStart(2, "0")) : (i % 5 === 4 ? String(t.getDate()) : "");
+      const label = d.win.tick(t, i);
       if (label) out += `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle">${label}</text>`;
     });
     // linea del rendimento, interrotta dove manca il dato
@@ -904,21 +1001,118 @@ class CalorePanel extends HTMLElement {
       if (c == null) { flush(); return; }
       const cx = (L + slotW * (i + 0.5)).toFixed(1), cy = yc(Math.min(c, cmax)).toFixed(1);
       seg.push(`${cx},${cy}`);
-      out += `<circle cx="${cx}" cy="${cy}" r="${period === "hour" ? 2.2 : 1.9}" fill="${C_COP}"/>`;
+      out += `<circle cx="${cx}" cy="${cy}" r="${view === "hour" ? 2.2 : 2}" fill="${C_COP}"/>`;
     });
     flush();
+    const lineName = view === "hour" ? "media mobile 24 ore" : view === "day" ? "di ogni giorno" : "di ogni mese";
+    const startNote = first > 0 && first < d.slots.length
+      ? ` Dati elettrici disponibili da ${view === "hour" ? `le ${d.win.name(d.slots[first])}` : d.win.name(d.slots[first])}: totali e rendimento medio partono da lì.` : "";
+    const baseLoad = parseFloat((this._config.heat_pump || {}).base_load);
     return `<div class="card hp perf">${head}
       <div class="now">
         <div><div class="k">Consumo elettrico</div><div class="v">${fmt(totEl, totEl < 100 ? 1 : 0)} kWh</div></div>
         <div><div class="k">Energia termica</div><div class="v">${fmt(totTh, totTh < 100 ? 1 : 0)} kWh</div></div>
-        <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= minEl && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
+        <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= 1 && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
       </div>
       ${peakLine}
-      <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento ${period === "hour" ? "progressivo " : ""}(scala a destra)</span></div>
+      ${warn}
+      <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento ${lineName} (scala a destra)</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
       <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
-      <div class="note">Rendimento = energia termica misurata dai ${this._meters.length} contabilizzatori ÷ energia elettrica della pompa di calore e dei circolatori. ${period === "hour" ? "La linea è il rendimento progressivo dall'inizio del periodo: con l'accumulo, il calore prelevato in un'ora non coincide con quello prodotto nella stessa ora." : "La linea è il rendimento di ciascun giorno."}${first > 0 && first < d.slots.length ? ` Dati elettrici disponibili ${period === "hour" ? `dalle ${String(d.slots[first].getHours()).padStart(2, "0")}:00` : `dal ${d.slots[first].getDate()} ${MONTHS[d.slots[first].getMonth()]}`}: totali e rendimento partono da lì.` : ""}${parseFloat((this._config.heat_pump || {}).base_load) > 0 ? ` Tolti ${fmt(parseFloat(this._config.heat_pump.base_load))} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note">Rendimento = energia termica misurata da ${d.sending} contabilizzatori su ${this._meters.length} ÷ energia elettrica della pompa di calore e dei circolatori. ${view === "hour" ? "Ogni punto della linea è il rendimento delle 24 ore che lo precedono (media mobile), così l'accumulo non lo falsa." : `La linea è il rendimento ${lineName}.`}${startNote}${baseLoad > 0 ? ` Tolti ${fmt(baseLoad)} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
+  }
+
+  // potenza elettrica assorbita nelle ultime 12 ore (medie su 5 minuti)
+  async _loadElPower() {
+    const s = this._elp;
+    if (s.loading || (s.at && Date.now() - s.at < 120000)) return;
+    const ePow = (this._config.heat_pump || {}).power;
+    if (!this._demo && (!ePow || !this._hass)) return;
+    s.loading = true;
+    try {
+      const now = Date.now(), t0 = now - 12 * 3600000;
+      let pts = [];
+      if (this._demo) {
+        for (let t = t0; t <= now; t += 300000) {
+          const ph = ((t / 60000) % 95) / 95;
+          pts.push([t, ph < 0.42 ? 5.2 + 0.5 * Math.sin(t / 4e5) : 0.12, ph < 0.42 ? 5.9 : 0.14]);
+        }
+      } else {
+        const res = await this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: new Date(t0).toISOString(),
+          statistic_ids: [ePow], period: "5minute", types: ["mean", "max"], units: { power: "kW" },
+        });
+        pts = (res[ePow] || []).filter((r) => r.mean != null)
+          .map((r) => [new Date(r.start).getTime(), r.mean, r.max != null ? r.max : r.mean]);
+      }
+      s.data = pts;
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: potenza elettrica non disponibile", err);
+      s.at = Date.now() - 60000;
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  _elPage(now) {
+    this._loadElPower();
+    const hpc = this._config.heat_pump || {};
+    const cur = this._demo ? 5.6 : this._kw(hpc.power);
+    const pts = this._elp.data;
+    let body = `<div class="empty">Caricamento…</div>`, stats = "";
+    if (pts && pts.length < 2) body = `<div class="empty">Nessun dato nelle ultime 12 ore</div>`;
+    if (pts && pts.length >= 2) {
+      const W = 340, H = 200, L = 30, R = 8, T = 12, B = 24;
+      const t1 = now.getTime(), t0 = t1 - 12 * 3600000;
+      const top = Math.max(...pts.map((q) => q[1]));
+      const max = niceMax(top / 4) * 4, step = max / 4;
+      const dec = Number.isInteger(step) ? 0 : step >= 1 ? 1 : 2;
+      const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+      const y = (v) => T + (1 - v / max) * (H - T - B);
+      let out = "";
+      for (let k = 0; k <= 4; k++) {
+        out += `<line x1="${L}" x2="${W - R}" y1="${y(step * k)}" y2="${y(step * k)}" stroke="#e3e9f1"/>` +
+          `<text x="${L - 4}" y="${y(step * k) + 4}" text-anchor="end">${fmt(step * k, dec)}</text>`;
+      }
+      const tick = new Date(t0); tick.setMinutes(0, 0, 0); tick.setHours(tick.getHours() + 1);
+      for (; tick.getTime() <= t1; tick.setHours(tick.getHours() + 1)) {
+        if (tick.getHours() % 2) continue;
+        const tx = x(tick.getTime());
+        out += `<line x1="${tx}" x2="${tx}" y1="${T}" y2="${H - B}" stroke="#eef2f7"/>` +
+          `<text x="${tx}" y="${H - 8}" text-anchor="middle">${String(tick.getHours()).padStart(2, "0")}</text>`;
+      }
+      // linea a gradini: ogni valore vale per i suoi 5 minuti
+      const inside = pts.filter((q) => q[0] >= t0 - 300000);
+      let path = "";
+      inside.forEach((q, i) => {
+        const xa = Math.max(L, x(q[0])), xb = Math.min(W - R, x(q[0] + 300000)), yy = y(Math.min(q[1], max));
+        path += `${i ? "L" : "M"}${xa.toFixed(1)},${yy.toFixed(1)} L${xb.toFixed(1)},${yy.toFixed(1)} `;
+      });
+      const xs = Math.max(L, x(inside[0][0])), xe = Math.min(W - R, x(inside[inside.length - 1][0] + 300000));
+      out += `<path d="${path}L${xe.toFixed(1)},${H - B} L${xs.toFixed(1)},${H - B} Z" fill="rgba(59,130,214,.18)"/>` +
+        `<path d="${path}" fill="none" stroke="#3b82d6" stroke-width="1.8" stroke-linejoin="round"/>`;
+      body = `<div class="small muted">kW · medie su 5 minuti</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>`;
+      const mean = inside.reduce((a, q) => a + q[1], 0) / inside.length;
+      const peak = Math.max(...inside.map((q) => q[2]));
+      const onShare = inside.filter((q) => q[1] > 1).length / inside.length;
+      stats = `<div class="row3">
+          <div class="card mini center"><div class="k">Adesso</div><div class="v">${fmt(cur, 1)} kW</div></div>
+          <div class="card mini center"><div class="k">Media 12 ore</div><div class="v">${fmt(mean, 1)} kW</div></div>
+          <div class="card mini center"><div class="k">Massimo</div><div class="v">${fmt(peak, 1)} kW</div></div>
+        </div>
+        <div class="card"><div class="small muted">Sopra 1 kW per il <b>${fmt(onShare * 100)}%</b> del tempo: è la quota in cui la pompa di calore era in funzione. Energia nelle 12 ore: <b>${fmt(mean * 12, 1)} kWh</b>.</div></div>`;
+    }
+    const peakId = hpc.peak, pk = this._demo ? 9.8 : this._kw(peakId);
+    const pkAt = this._demo ? "12/12/2026 07:15" : ((this._hass && this._hass.states[peakId]) || { attributes: {} }).attributes.raggiunto_il;
+    return `<div class="head"><button class="hb" data-go="" aria-label="Home">${icon("home")}</button>
+        <div><div class="t">Assorbimento elettrico</div><div class="muted">Ultime 12 ore</div></div></div>
+      ${stats}
+      <div class="card"><div class="label">Potenza assorbita</div>${body}</div>
+      ${pk != null ? `<div class="card"><div class="small muted">Picco del mese nel quarto d'ora: <b>${fmt(pk, 2)} kW</b>${pkAt && pkAt !== "None" ? ` (${esc(pkAt)})` : ""}. È il valore su cui si calcola la quota potenza.</div></div>` : ""}
+      <div class="foot">Valore pieno del contatore, carichi fissi compresi${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
   _hpMode(now) {
@@ -1057,7 +1251,7 @@ class CalorePanel extends HTMLElement {
     const elNow = this._demo ? 5.6 : this._kw(hpc.power);
     let elLine = "";
     if (elNow != null) {
-      elLine = `<div class="elnow">${icon("bolt")}Assorbimento elettrico istantaneo <b>${fmt(elNow, 1)} kW</b></div>`;
+      elLine = `<button class="elnow" data-go="elettrico" aria-label="Grafico della potenza assorbita">${icon("bolt")}Assorbimento elettrico istantaneo <b>${fmt(elNow, 1)} kW</b>${icon("chevron", "go")}</button>`;
     }
     this._loadMonth();
     const md = this._month.data;
@@ -1274,7 +1468,8 @@ class CalorePanel extends HTMLElement {
       this._root.innerHTML = `<div class="card">Nessun contabilizzatore configurato: aggiungi <b>meters</b> alla configurazione del pannello.</div>`;
       return;
     }
-    this._root.innerHTML = this._page === "annuale" ? this._yearPage(now) : m ? this._detail(m, now) : this._home(now);
+    this._root.innerHTML = this._page === "annuale" ? this._yearPage(now)
+      : this._page === "elettrico" ? this._elPage(now) : m ? this._detail(m, now) : this._home(now);
   }
 }
 

@@ -195,10 +195,13 @@ Opzioni utili in `config:`:
   con `energy: sensor.xxx` (energia elettrica assorbita dalla pompa, in kWh)
   compare il grafico *Rendimento e consumo elettrico*: barre con i kWh
   elettrici e linea con il rendimento reale, cioè l'energia termica misurata da
-  tutti i contabilizzatori divisa per quella elettrica, sulle ultime 24 ore o
-  sugli ultimi 30 giorni; con `power: sensor.xxx` (potenza elettrica assorbita)
-  il riquadro della potenza termica mostra anche l'assorbimento elettrico e il
-  rendimento istantaneo; con `peak: sensor.picco_potenza_quarto_orario_mese`
+  tutti i contabilizzatori divisa per quella elettrica. Tre periodi: 24 ore
+  (linea in media mobile sulle 24 ore, per non risentire dell'accumulo),
+  30 giorni e anno, con le frecce per scorrere giorni, mesi e anni passati.
+  Se qualche contabilizzatore non ha trasmesso per tutto il periodo, un avviso
+  segnala che il rendimento è sottostimato; con `power: sensor.xxx` (potenza elettrica assorbita)
+  il riquadro della potenza termica mostra anche l'assorbimento elettrico
+  istantaneo: toccandolo si apre il grafico della potenza delle ultime 12 ore; con `peak: sensor.picco_potenza_quarto_orario_mese`
   compare il picco del mese nel quarto d'ora. Quest'ultimo sensore è definito
   in `homeassistant/packages/picco_potenza.yaml`, da copiare nella cartella
   `packages` di Home Assistant: registra la potenza media più alta su un
