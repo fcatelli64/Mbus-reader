@@ -967,7 +967,7 @@ class CalorePanel extends HTMLElement {
     const peakLine = peak != null && off === 0
       ? `<div class="peak">Picco del mese nel quarto d'ora: <b>${fmt(peak, 2)} kW</b>${peakAt && peakAt !== "None" ? ` (${esc(peakAt)})` : ""}</div>` : "";
     const warn = d.missing.length
-      ? `<div class="warn">${icon("alert")}<div><b>Rendimento non affidabile.</b> ${d.missing.length === 1 ? "Un contabilizzatore non ha" : `${d.missing.length} contabilizzatori non hanno`} trasmesso per tutto il periodo (${d.missing.map(esc).join(", ")}): il calore misurato è inferiore a quello reale, quindi il rendimento risulta più basso.</div></div>` : "";
+      ? `<div class="warn">${icon("alert")}<div><b>Rendimento non attendibile:</b> alcuni contabilizzatori offline.</div></div>` : "";
     const W = 340, H = 170, L = 30, R = 26, T = 12, B = 24;
     const n = d.slots.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.7);
     const emax = niceMax(Math.max(...d.el) / 4) * 4;
@@ -1023,34 +1023,57 @@ class CalorePanel extends HTMLElement {
     </div>`;
   }
 
-  // potenza elettrica assorbita nelle ultime 12 ore (medie su 5 minuti)
+  // potenza elettrica assorbita nelle ultime 12 ore, un valore ogni 30 secondi
+  // (media pesata sul tempo dei valori registrati da Home Assistant)
   async _loadElPower() {
     const s = this._elp;
-    if (s.loading || (s.at && Date.now() - s.at < 120000)) return;
+    if (s.loading || (s.at && Date.now() - s.at < 60000)) return;
     const ePow = (this._config.heat_pump || {}).power;
     if (!this._demo && (!ePow || !this._hass)) return;
     s.loading = true;
+    const STEP = 30000;
     try {
-      const now = Date.now(), t0 = now - 12 * 3600000;
-      let pts = [];
+      const now = Date.now(), t0 = Math.floor((now - 12 * 3600000) / STEP) * STEP;
+      let changes = []; // [istante, kW oppure null se non disponibile]
       if (this._demo) {
-        for (let t = t0; t <= now; t += 300000) {
+        for (let t = t0; t <= now; t += 10000) {
           const ph = ((t / 60000) % 95) / 95;
-          pts.push([t, ph < 0.42 ? 5.2 + 0.5 * Math.sin(t / 4e5) : 0.12, ph < 0.42 ? 5.9 : 0.14]);
+          changes.push([t, ph < 0.42 ? 5.2 + 0.5 * Math.sin(t / 4e5) + 0.15 * Math.sin(t / 3e4) : 0.12]);
         }
       } else {
         const res = await this._hass.callWS({
-          type: "recorder/statistics_during_period", start_time: new Date(t0).toISOString(),
-          statistic_ids: [ePow], period: "5minute", types: ["mean", "max"], units: { power: "kW" },
+          type: "history/history_during_period", start_time: new Date(t0).toISOString(),
+          end_time: new Date(now).toISOString(), entity_ids: [ePow],
+          minimal_response: true, no_attributes: true, significant_changes_only: false,
         });
-        pts = (res[ePow] || []).filter((r) => r.mean != null)
-          .map((r) => [new Date(r.start).getTime(), r.mean, r.max != null ? r.max : r.mean]);
+        const st = this._hass.states[ePow];
+        const k = st && (st.attributes.unit_of_measurement || "kW") === "W" ? 0.001 : 1;
+        changes = (res[ePow] || []).map((r) => {
+          const v = parseFloat(r.s);
+          return [Math.max(t0, (r.lu || r.lc) * 1000), Number.isNaN(v) ? null : v * k];
+        });
       }
-      s.data = pts;
+      // ricampionamento: ogni valore resta valido fino al successivo
+      const pts = [];
+      let i = 0, cur = null, peak = null;
+      for (let t = t0; t < now; t += STEP) {
+        const end = Math.min(now, t + STEP);
+        let sum = 0, dur = 0, pos = t;
+        while (i < changes.length && changes[i][0] <= t) cur = changes[i++][1];
+        let k2 = i, v = cur;
+        while (pos < end) {
+          const next = k2 < changes.length && changes[k2][0] < end ? changes[k2][0] : end;
+          if (v != null) { sum += v * (next - pos); dur += next - pos; if (peak == null || v > peak) peak = v; }
+          pos = next;
+          if (k2 < changes.length && changes[k2][0] < end) v = changes[k2++][1];
+        }
+        pts.push([t, dur > 0 ? sum / dur : null]);
+      }
+      s.data = { pts, peak, step: STEP };
       s.at = Date.now();
     } catch (err) {
       console.error("calore-panel: potenza elettrica non disponibile", err);
-      s.at = Date.now() - 60000;
+      s.at = Date.now() - 30000;
     } finally {
       s.loading = false;
       this._update(true);
@@ -1061,16 +1084,17 @@ class CalorePanel extends HTMLElement {
     this._loadElPower();
     const hpc = this._config.heat_pump || {};
     const cur = this._demo ? 5.6 : this._kw(hpc.power);
-    const pts = this._elp.data;
+    const ed = this._elp.data;
+    const pts = ed ? ed.pts.filter((q) => q[1] != null) : null;
     let body = `<div class="empty">Caricamento…</div>`, stats = "";
     if (pts && pts.length < 2) body = `<div class="empty">Nessun dato nelle ultime 12 ore</div>`;
     if (pts && pts.length >= 2) {
-      const W = 340, H = 200, L = 30, R = 8, T = 12, B = 24;
+      const W = 340, H = 200, L = 30, R = 8, T = 12, B = 24, STEP = ed.step;
       const t1 = now.getTime(), t0 = t1 - 12 * 3600000;
       const top = Math.max(...pts.map((q) => q[1]));
       const max = niceMax(top / 4) * 4, step = max / 4;
       const dec = Number.isInteger(step) ? 0 : step >= 1 ? 1 : 2;
-      const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+      const x = (t) => Math.min(W - R, Math.max(L, L + ((t - t0) / (t1 - t0)) * (W - L - R)));
       const y = (v) => T + (1 - v / max) * (H - T - B);
       let out = "";
       for (let k = 0; k <= 4; k++) {
@@ -1084,26 +1108,32 @@ class CalorePanel extends HTMLElement {
         out += `<line x1="${tx}" x2="${tx}" y1="${T}" y2="${H - B}" stroke="#eef2f7"/>` +
           `<text x="${tx}" y="${H - 8}" text-anchor="middle">${String(tick.getHours()).padStart(2, "0")}</text>`;
       }
-      // linea a gradini: ogni valore vale per i suoi 5 minuti
-      const inside = pts.filter((q) => q[0] >= t0 - 300000);
-      let path = "";
-      inside.forEach((q, i) => {
-        const xa = Math.max(L, x(q[0])), xb = Math.min(W - R, x(q[0] + 300000)), yy = y(Math.min(q[1], max));
-        path += `${i ? "L" : "M"}${xa.toFixed(1)},${yy.toFixed(1)} L${xb.toFixed(1)},${yy.toFixed(1)} `;
-      });
-      const xs = Math.max(L, x(inside[0][0])), xe = Math.min(W - R, x(inside[inside.length - 1][0] + 300000));
-      out += `<path d="${path}L${xe.toFixed(1)},${H - B} L${xs.toFixed(1)},${H - B} Z" fill="rgba(59,130,214,.18)"/>` +
-        `<path d="${path}" fill="none" stroke="#3b82d6" stroke-width="1.8" stroke-linejoin="round"/>`;
-      body = `<div class="small muted">kW · medie su 5 minuti</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>`;
-      const mean = inside.reduce((a, q) => a + q[1], 0) / inside.length;
-      const peak = Math.max(...inside.map((q) => q[2]));
-      const onShare = inside.filter((q) => q[1] > 1).length / inside.length;
+      // linea a gradini, interrotta dove il dato manca
+      let line = "", area = "", prev = null, startX = null;
+      const close = () => {
+        if (startX != null) area += `L${x(prev + STEP).toFixed(1)},${H - B} L${startX},${H - B} Z `;
+        startX = null;
+      };
+      for (const [t, v] of pts) {
+        const xa = x(t).toFixed(1), xb = x(t + STEP).toFixed(1), yy = y(Math.min(v, max)).toFixed(1);
+        const joined = prev != null && t - prev <= STEP;
+        if (!joined) { close(); startX = xa; area += `M${xa},${yy} `; }
+        line += `${joined ? "L" : "M"}${xa},${yy} L${xb},${yy} `;
+        area += `L${xa},${yy} L${xb},${yy} `;
+        prev = t;
+      }
+      close();
+      out += `<path d="${area}" fill="rgba(59,130,214,.18)"/>` +
+        `<path d="${line}" fill="none" stroke="#3b82d6" stroke-width="1.3" stroke-linejoin="round"/>`;
+      body = `<div class="small muted">kW · un valore ogni 30 secondi</div><svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>`;
+      const mean = pts.reduce((a, q) => a + q[1], 0) / pts.length;
+      const onShare = pts.filter((q) => q[1] > 1).length / pts.length;
       stats = `<div class="row3">
           <div class="card mini center"><div class="k">Adesso</div><div class="v">${fmt(cur, 1)} kW</div></div>
           <div class="card mini center"><div class="k">Media 12 ore</div><div class="v">${fmt(mean, 1)} kW</div></div>
-          <div class="card mini center"><div class="k">Massimo</div><div class="v">${fmt(peak, 1)} kW</div></div>
+          <div class="card mini center"><div class="k">Massimo</div><div class="v">${fmt(ed.peak, 1)} kW</div></div>
         </div>
-        <div class="card"><div class="small muted">Sopra 1 kW per il <b>${fmt(onShare * 100)}%</b> del tempo: è la quota in cui la pompa di calore era in funzione. Energia nelle 12 ore: <b>${fmt(mean * 12, 1)} kWh</b>.</div></div>`;
+        <div class="card"><div class="small muted">Sopra 1 kW per il <b>${fmt(onShare * 100)}%</b> del tempo: è la quota in cui la pompa di calore era in funzione. Energia nelle 12 ore: <b>${fmt((mean * pts.length * STEP) / 3600000, 1)} kWh</b>.</div></div>`;
     }
     const peakId = hpc.peak, pk = this._demo ? 9.8 : this._kw(peakId);
     const pkAt = this._demo ? "12/12/2026 07:15" : ((this._hass && this._hass.states[peakId]) || { attributes: {} }).attributes.raggiunto_il;
