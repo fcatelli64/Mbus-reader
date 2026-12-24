@@ -1173,7 +1173,7 @@ class CalorePanel extends HTMLElement {
 
   // Per ogni contabilizzatore: kWh del mese e loro costo ora per ora, cioè
   // kWh × prezzo dell'energia in quell'ora ÷ rendimento effettivo
-  // dell'impianto (misurato, sulle 24 ore). Chi consuma quando l'energia è
+  // dell'impianto misurato in quell'ora. Chi consuma quando l'energia è
   // meno cara e l'impianto rende di più paga meno per ogni kWh. Il rendimento
   // stimato dal costruttore resta solo nel grafico "Costo del kWh termico",
   // che serve a scegliere le ore in cui accendere.
@@ -1230,9 +1230,9 @@ class CalorePanel extends HTMLElement {
           const p0 = pun.has(t) ? pun.get(t) * scale : bandBase[band(new Date(t))];
           return (p0 * (1 + losses) + extra) * (1 + vat);
         };
-        // Rendimento effettivo dell'impianto: calore misurato da tutti i
-        // contabilizzatori ÷ elettricità assorbita, sulle 24 ore che terminano
-        // in quell'ora (su una sola ora l'accumulo lo renderebbe inaffidabile).
+        // Rendimento effettivo dell'impianto in ciascuna ora: calore misurato
+        // da tutti i contabilizzatori ÷ elettricità assorbita in quell'ora, lo
+        // stesso valore della linea nel grafico "Rendimento" a 24 ore.
         const thAll = new Map(), el = new Map();
         for (const [, eHeat, eCool] of list) {
           for (const ent of [eHeat, eCool]) {
@@ -1240,11 +1240,20 @@ class CalorePanel extends HTMLElement {
           }
         }
         for (const r of (eEl && elRes[eEl]) || []) el.set(hk(r), Math.max(0, Math.max(0, r.change || 0) - baseKw));
-        const measured = (t) => {
+        const hourly = (t) => {
+          const e = el.get(t), h = thAll.get(t) || 0;
+          // tra 1 e 8, come la scala del grafico: evita valori senza senso
+          return e >= 0.2 && h > 0 ? Math.min(8, Math.max(1, h / e)) : null;
+        };
+        // Nelle ore in cui la pompa non ha assorbito (il calore viene
+        // dall'accumulo) il rendimento orario non esiste: si usa quello delle
+        // 24 ore che terminano in quell'ora.
+        const daily = (t) => {
           let e = 0, h = 0, n = 0;
           for (let x = t - 23 * H; x <= t; x += H) if (el.has(x)) { e += el.get(x); h += thAll.get(x) || 0; n++; }
           return n >= 6 && e >= 2 && h > 0 ? h / e : null;
         };
+        const measured = (t) => hourly(t) ?? daily(t);
         let lastT = null;
         const tempAt = (t) => { if (temps && temps.has(t)) lastT = temps.get(t); return lastT; };
         let kMeasured = 0, kEstimated = 0;
@@ -1316,7 +1325,7 @@ class CalorePanel extends HTMLElement {
         ${hasBill ? `<div><span class="cool">${icon("building")}</span><div><div class="muted">Quota della bolletta</div><div class="v">${fmt(billEach * me.kwh, 2)} €</div><div class="small muted">${fmt(billEach * 100, 1)} c€/kWh</div></div></div>` : ""}
       </div>
       <div class="hint ${cls}">${hint}</div>
-      <div class="note"><b>Sulle tue ore di consumo</b>: ogni kWh di calore è valutato al prezzo dell'energia di quell'ora diviso il rendimento effettivo dell'impianto (calore misurato ÷ elettricità assorbita nelle 24 ore).${!this._demo && this._cost.estimated > 0.005 ? ` Il ${fmt(this._cost.estimated * 100)}% dei consumi è precedente al contatore elettrico: lì si usa il rendimento stimato dalla temperatura esterna.` : ""}${sending < this._meters.length ? ` Con solo ${sending} contabilizzatori su ${this._meters.length} che trasmettono, il rendimento misurato è più basso del reale e i costi risultano più alti.` : ""}${hasBill ? ` <b>Quota della bolletta</b>: totale della bolletta elettrica diviso il calore di tutti i contabilizzatori, per i tuoi ${fmt(me.kwh)} kWh; comprende quote fisse e potenza.` : ""} Sono stime indicative, non una ripartizione.${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note"><b>Sulle tue ore di consumo</b>: ogni kWh di calore è valutato al prezzo dell'energia di quell'ora diviso il rendimento effettivo dell'impianto in quell'ora (calore misurato ÷ elettricità assorbita).${!this._demo && this._cost.estimated > 0.005 ? ` Il ${fmt(this._cost.estimated * 100)}% dei consumi è precedente al contatore elettrico: lì si usa il rendimento stimato dalla temperatura esterna.` : ""}${sending < this._meters.length ? ` Con solo ${sending} contabilizzatori su ${this._meters.length} che trasmettono, il rendimento misurato è più basso del reale e i costi risultano più alti.` : ""}${hasBill ? ` <b>Quota della bolletta</b>: totale della bolletta elettrica diviso il calore di tutti i contabilizzatori, per i tuoi ${fmt(me.kwh)} kWh; comprende quote fisse e potenza.` : ""} Sono stime indicative, non una ripartizione.${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 

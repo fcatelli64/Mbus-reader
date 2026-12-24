@@ -233,8 +233,9 @@ Opzioni utili in `config:`:
 Nella pagina di ogni condomino, il riquadro *Costo stimato* confronta due
 valori per il mese in corso. Il primo valuta ogni kWh di calore al prezzo
 dell'energia di quell'ora (storico orario del PUN) diviso il rendimento
-effettivo dell'impianto, cioè calore misurato da tutti i contabilizzatori
-diviso elettricità assorbita nelle 24 ore; dove manca la misura elettrica
+effettivo dell'impianto in quell'ora, cioè calore misurato da tutti i
+contabilizzatori diviso elettricità assorbita (nelle ore in cui la pompa non
+assorbe si usa quello delle 24 ore); dove manca la misura elettrica
 ripiega sul rendimento stimato dalla temperatura esterna (Open-Meteo), e
 dice se le proprie ore di consumo costano più o meno della media del
 condominio. Il secondo è la quota della bolletta elettrica in proporzione al
