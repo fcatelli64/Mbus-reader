@@ -1172,9 +1172,11 @@ class CalorePanel extends HTMLElement {
   }
 
   // Per ogni contabilizzatore: kWh del mese e loro costo ora per ora, cioè
-  // kWh × prezzo dell'energia in quell'ora ÷ rendimento stimato in quell'ora
-  // (dalla temperatura esterna). Chi consuma nelle ore più calde, o con
-  // l'energia meno cara, paga meno per ogni kWh.
+  // kWh × prezzo dell'energia in quell'ora ÷ rendimento effettivo
+  // dell'impianto (misurato, sulle 24 ore). Chi consuma quando l'energia è
+  // meno cara e l'impianto rende di più paga meno per ogni kWh. Il rendimento
+  // stimato dal costruttore resta solo nel grafico "Costo del kWh termico",
+  // che serve a scegliere le ore in cui accendere.
   async _loadCost() {
     const s = this._cost;
     if (s.loading || (s.at && Date.now() - s.at < 900000)) return;
@@ -1202,45 +1204,74 @@ class CalorePanel extends HTMLElement {
         const extra = val(tariff.extra) || 0, vat = (val(tariff.vat) || 0) / 100, losses = (val(tariff.losses) || 0) / 100;
         const bandBase = { F1: val(tariff.f1) ?? 0.3, F2: val(tariff.f2) ?? 0.28, F3: val(tariff.f3) ?? 0.25 };
         const list = this._meters.map((m) => [m, this._entity(m, "energy"), this._entity(m, "cooling")]);
+        // un giorno in più all'indietro: serve alla finestra di 24 ore del rendimento
+        const from = new Date(start.getTime() - 24 * H);
         const stats = (ids, types, units) => this._hass.callWS({
-          type: "recorder/statistics_during_period", start_time: start.toISOString(),
+          type: "recorder/statistics_during_period", start_time: from.toISOString(),
           statistic_ids: ids, period: "hour", types, ...(units ? { units } : {}),
         });
         const punEnt = this._punEntity();
-        const [res, punRes, temps] = await Promise.all([
+        const eEl = (this._config.heat_pump || {}).energy;
+        const baseKw = (parseFloat((this._config.heat_pump || {}).base_load) || 0) / 1000;
+        const [res, punRes, elRes, temps] = await Promise.all([
           stats(list.flatMap(([, a, b]) => [a, b]).filter(Boolean), ["change"], { energy: "kWh" }),
           punEnt ? stats([punEnt], ["mean"]).catch(() => ({})) : {},
-          this._pastTemps(now),
+          eEl ? stats([eEl], ["change"], { energy: "kWh" }).catch(() => ({})) : {},
+          this._pastTemps(now).catch(() => null), // serve solo dove manca il rendimento misurato
         ]);
+        const hk = (r) => Math.floor(new Date(r.start).getTime() / H) * H;
         // PUN di ogni ora: storico del sensore, più le ore di oggi dai suoi attributi
         const pun = new Map();
-        for (const r of (punEnt && punRes[punEnt]) || []) if (r.mean != null) pun.set(Math.floor(new Date(r.start).getTime() / H) * H, r.mean);
+        for (const r of (punEnt && punRes[punEnt]) || []) if (r.mean != null) pun.set(hk(r), r.mean);
         if (punEnt && this._hass.states[punEnt]) for (const [t, v] of this._punFromAttrs(this._hass.states[punEnt].attributes, now)) pun.set(t, v);
         const sorted = [...pun.values()].sort((a, b) => a - b);
         const scale = sorted.length && sorted[Math.floor(sorted.length / 2)] > 5 ? 0.001 : 1; // €/MWh
-        let lastT = null;
-        const tempAt = (t) => { if (temps.has(t)) lastT = temps.get(t); return lastT; };
         const priceAt = (t) => {
           const p0 = pun.has(t) ? pun.get(t) * scale : bandBase[band(new Date(t))];
           return (p0 * (1 + losses) + extra) * (1 + vat);
         };
-        let withPun = 0, hours = 0;
+        // Rendimento effettivo dell'impianto: calore misurato da tutti i
+        // contabilizzatori ÷ elettricità assorbita, sulle 24 ore che terminano
+        // in quell'ora (su una sola ora l'accumulo lo renderebbe inaffidabile).
+        const thAll = new Map(), el = new Map();
+        for (const [, eHeat, eCool] of list) {
+          for (const ent of [eHeat, eCool]) {
+            for (const r of (ent && res[ent]) || []) thAll.set(hk(r), (thAll.get(hk(r)) || 0) + Math.max(0, r.change || 0));
+          }
+        }
+        for (const r of (eEl && elRes[eEl]) || []) el.set(hk(r), Math.max(0, Math.max(0, r.change || 0) - baseKw));
+        const measured = (t) => {
+          let e = 0, h = 0, n = 0;
+          for (let x = t - 23 * H; x <= t; x += H) if (el.has(x)) { e += el.get(x); h += thAll.get(x) || 0; n++; }
+          return n >= 6 && e >= 2 && h > 0 ? h / e : null;
+        };
+        let lastT = null;
+        const tempAt = (t) => { if (temps && temps.has(t)) lastT = temps.get(t); return lastT; };
+        let kMeasured = 0, kEstimated = 0;
         for (const [m, eHeat, eCool] of list) {
           let kwh = 0, cost = 0;
           for (const [ent, mode] of [[eHeat, "heat"], [eCool, "cool"]]) {
             for (const r of (ent && res[ent]) || []) {
-              const k = Math.max(0, r.change || 0);
-              if (!(k > 0)) continue;
-              const t = Math.floor(new Date(r.start).getTime() / H) * H, air = tempAt(t);
-              if (air == null) continue;
-              kwh += k; cost += (k * priceAt(t)) / hpCop(hp, air, mode);
-              hours++; if (pun.has(t)) withPun++;
+              const k = Math.max(0, r.change || 0), t = hk(r);
+              if (!(k > 0) || t < start.getTime()) continue;
+              let cop = measured(t);
+              if (cop != null) kMeasured += k;
+              else {
+                // prima dell'installazione del contatore elettrico: rendimento
+                // stimato dalla temperatura esterna
+                const air = tempAt(t);
+                if (air == null) continue;
+                cop = hpCop(hp, air, mode);
+                kEstimated += k;
+              }
+              kwh += k; cost += (k * priceAt(t)) / cop;
             }
           }
           per[m.id] = { kwh, cost };
           allK += kwh; allC += cost;
         }
-        s.punShare = hours ? withPun / hours : 0;
+        s.estimated = kMeasured + kEstimated > 0 ? kEstimated / (kMeasured + kEstimated) : 0;
+        if (!(kMeasured + kEstimated > 0) && !temps && !el.size) throw new Error("né rendimento misurato né temperature disponibili");
       }
       s.data = { per, allK, allC, month: now.getMonth() };
       s.error = null;
@@ -1276,7 +1307,7 @@ class CalorePanel extends HTMLElement {
     const hint = {
       same: `${icon("check")}<div>Le tue ore di consumo costano quanto la media del condominio.</div>`,
       good: `${icon("check")}<div>Consumi nelle ore più convenienti: ogni kWh ti costa il <b>${fmt(-diff, 1)}% in meno</b> della media del condominio (${fmt(avg * 100, 1)} c€/kWh).</div>`,
-      bad: `${icon("alert")}<div>Ogni kWh ti costa il <b>${fmt(diff, 1)}% in più</b> della media del condominio (${fmt(avg * 100, 1)} c€/kWh). Costa meno scaldare nelle ore più calde o quando l'energia è meno cara: vedi il grafico "Costo del kWh termico" nella pagina iniziale.</div>`,
+      bad: `${icon("alert")}<div>Ogni kWh ti costa il <b>${fmt(diff, 1)}% in più</b> della media del condominio (${fmt(avg * 100, 1)} c€/kWh). Costa meno scaldare quando l'energia è meno cara e l'aria esterna è più calda: il grafico "Costo del kWh termico" nella pagina iniziale mostra le ore migliori.</div>`,
     }[cls];
     const sending = this._meters.filter((x) => d.per[x.id] && d.per[x.id].kwh > 0).length;
     return `<div class="card cost">${head}
@@ -1285,7 +1316,7 @@ class CalorePanel extends HTMLElement {
         ${hasBill ? `<div><span class="cool">${icon("building")}</span><div><div class="muted">Quota della bolletta</div><div class="v">${fmt(billEach * me.kwh, 2)} €</div><div class="small muted">${fmt(billEach * 100, 1)} c€/kWh</div></div></div>` : ""}
       </div>
       <div class="hint ${cls}">${hint}</div>
-      <div class="note"><b>Sulle tue ore di consumo</b>: ogni kWh di calore è valutato al prezzo dell'energia di quell'ora diviso il rendimento della pompa di calore a quella temperatura esterna.${hasBill ? ` <b>Quota della bolletta</b>: totale della bolletta elettrica diviso il calore di tutti i contabilizzatori, per i tuoi ${fmt(me.kwh)} kWh; comprende quote fisse e potenza${sending < this._meters.length ? `, ed è calcolata sui soli ${sending} contabilizzatori che trasmettono` : ""}.` : ""} Sono stime indicative, non una ripartizione.${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note"><b>Sulle tue ore di consumo</b>: ogni kWh di calore è valutato al prezzo dell'energia di quell'ora diviso il rendimento effettivo dell'impianto (calore misurato ÷ elettricità assorbita nelle 24 ore).${!this._demo && this._cost.estimated > 0.005 ? ` Il ${fmt(this._cost.estimated * 100)}% dei consumi è precedente al contatore elettrico: lì si usa il rendimento stimato dalla temperatura esterna.` : ""}${sending < this._meters.length ? ` Con solo ${sending} contabilizzatori su ${this._meters.length} che trasmettono, il rendimento misurato è più basso del reale e i costi risultano più alti.` : ""}${hasBill ? ` <b>Quota della bolletta</b>: totale della bolletta elettrica diviso il calore di tutti i contabilizzatori, per i tuoi ${fmt(me.kwh)} kWh; comprende quote fisse e potenza.` : ""} Sono stime indicative, non una ripartizione.${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 
