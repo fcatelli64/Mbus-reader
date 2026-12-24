@@ -87,7 +87,7 @@ function band(d) {
   if (wd === 6) return "F2";
   return h >= 8 && h < 19 ? "F1" : "F2";
 }
-const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f", F0: "#5b8def" };
+const BAND_COLOR = { F1: "#ef6b4a", F2: "#f5b53f", F3: "#3fb37f", F0: "#5b8def", PUN: "#0e9aa7" };
 
 // Galletti MCP 032 H0 (R407C). COP dalle tabelle di resa del manuale tecnico
 // (cap. 5.1 e 5.2: potenza resa / potenza assorbita totale inclusa pompa),
@@ -296,6 +296,7 @@ class CalorePanel extends HTMLElement {
     this._perfOff = 0;
     this._elp = {};
     this._bill = {};
+    this._pun = {};
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
@@ -790,7 +791,7 @@ class CalorePanel extends HTMLElement {
   // tariffa mostrata: scelta di chi guarda, altrimenti tariff.default, altrimenti a fasce
   _tariffMode() {
     const sel = this._tariffSel || (this._config.tariff || {}).default;
-    return sel === "mono" ? "mono" : "bands";
+    return sel === "mono" ? "mono" : sel === "pun" ? "pun" : "bands";
   }
 
   // Rendimento reale della pompa di calore: energia termica misurata dai
@@ -1304,8 +1305,124 @@ class CalorePanel extends HTMLElement {
     return mo >= 5 && mo <= 9 ? "cool" : "heat";
   }
 
-  // mono = true: fascia unica (tariff.mono, es. sensor.pun_mono_orario)
-  _hpCard(now, mono = false) {
+  // entità con il PUN dell'ora corrente (tariff.pun, altrimenti le più comuni)
+  _punEntity() {
+    const t = this._config.tariff || {}, hs = (this._hass && this._hass.states) || {};
+    if (t.pun) return t.pun;
+    return ["sensor.pun_orario_2", "sensor.pun_orario"].find((e) => hs[e]) || null;
+  }
+
+  // Prezzi orari letti dagli attributi di un'entità. Le integrazioni li
+  // espongono in modi diversi: elenchi "oggi"/"domani" (o today/tomorrow),
+  // elenchi di oggetti con ora e prezzo, oppure un attributo per ogni ora
+  // (es. oggi_h_08, domani_h_17). Restituisce Map: inizio dell'ora -> prezzo.
+  _punFromAttrs(attrs, now) {
+    const H = 3600000, out = new Map();
+    const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const d1 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const hourOf = (base, h) => new Date(base.getFullYear(), base.getMonth(), base.getDate(), h);
+    const put = (date, v) => {
+      const x = typeof v === "string" ? parseFloat(v.replace(",", ".")) : v;
+      if (date && typeof x === "number" && !Number.isNaN(x)) out.set(Math.floor(date.getTime() / H) * H, x);
+    };
+    const list = (items, base) => items.forEach((it, i) => {
+      if (it && typeof it === "object") {
+        const t = it.start ?? it.start_time ?? it.datetime ?? it.time ?? it.from ?? it.date ?? it.hour ?? it.ora;
+        const v = it.value ?? it.price ?? it.pun ?? it.prezzo ?? it.val;
+        let date = null;
+        if (typeof t === "number" && t < 48) date = hourOf(base, t);
+        else if (t != null) { const pd = new Date(t); if (!Number.isNaN(pd.getTime())) date = pd; }
+        put(date || hourOf(base, i), v);
+      } else put(hourOf(base, i), it);
+    });
+    for (const [k, v] of Object.entries(attrs || {})) {
+      const key = k.toLowerCase();
+      const tomorrow = /tomorrow|domani/.test(key), today = /today|oggi/.test(key);
+      if (Array.isArray(v)) {
+        if (tomorrow) list(v, d1);
+        else if (today || /price|prezz|forecast|hourly|orar|^data$/.test(key)) list(v, d0);
+      } else if (v && typeof v === "object") {
+        if (tomorrow || today) {
+          for (const [hk, hv] of Object.entries(v)) {
+            const m = String(hk).match(/(\d{1,2})/);
+            if (m && +m[1] < 24) put(hourOf(tomorrow ? d1 : d0, +m[1]), hv);
+          }
+        }
+      } else if (tomorrow || today) {
+        const m = key.match(/(\d{1,2})(?!.*\d)/);
+        if (m && +m[1] < 24) put(hourOf(tomorrow ? d1 : d0, +m[1]), v);
+      }
+    }
+    return out;
+  }
+
+  // ore già trascorse di oggi: dallo storico dell'entità del PUN orario
+  async _loadPun() {
+    const s = this._pun, ent = this._punEntity();
+    if (s.loading || (s.at && Date.now() - s.at < 600000)) return;
+    if (this._demo || !ent || !this._hass) return;
+    s.loading = true;
+    try {
+      const now = new Date(), H = 3600000;
+      const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const res = await this._hass.callWS({
+        type: "history/history_during_period", start_time: d0.toISOString(), end_time: now.toISOString(),
+        entity_ids: [ent], minimal_response: true, no_attributes: true, significant_changes_only: false,
+      });
+      const hist = new Map();
+      for (const r of res[ent] || []) {
+        const v = parseFloat(r.s);
+        if (Number.isNaN(v)) continue;
+        const t = Math.max(d0.getTime(), (r.lu || r.lc) * 1000);
+        // il valore vale dall'ora in cui è comparso (arrotondata) in poi
+        hist.set(Math.round(t / H) * H, v);
+      }
+      // riempie le ore senza cambi di valore con l'ultimo prezzo noto
+      let last = null;
+      for (let t = d0.getTime(); t <= now.getTime(); t += H) {
+        if (hist.has(t)) last = hist.get(t);
+        else if (last != null) hist.set(t, last);
+      }
+      s.hist = hist;
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: storico del PUN orario non disponibile", err);
+      s.at = Date.now() - 540000;
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  // PUN di ogni ora di oggi e, quando pubblicato, di domani (in €/kWh)
+  _punHours(now) {
+    const H = 3600000, out = new Map();
+    if (this._demo) {
+      const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const hours = now.getHours() >= 14 ? 48 : 24;
+      for (let i = 0; i < hours; i++) {
+        const h = i % 24;
+        out.set(d0 + i * H, 0.105 + 0.03 * Math.exp(-((h - 8.5) ** 2) / 6) + 0.05 * Math.exp(-((h - 19) ** 2) / 5) - 0.025 * Math.exp(-((h - 13.5) ** 2) / 8) + (i >= 24 ? 0.008 : 0));
+      }
+      return out;
+    }
+    const ent = this._punEntity(), st = ent && this._hass ? this._hass.states[ent] : null;
+    if (!st) return out;
+    this._loadPun();
+    for (const [t, v] of this._pun.hist || []) out.set(t, v);
+    for (const [t, v] of this._punFromAttrs(st.attributes, now)) out.set(t, v);
+    const cur = parseFloat(st.state);
+    if (!Number.isNaN(cur)) out.set(Math.floor(now.getTime() / H) * H, cur);
+    // alcune integrazioni danno il prezzo in €/MWh
+    const vals = [...out.values()].sort((a, b) => a - b);
+    if (vals.length && vals[Math.floor(vals.length / 2)] > 5) for (const [t, v] of out) out.set(t, v / 1000);
+    return out;
+  }
+
+  // tmode: "bands" (fasce F1-F3), "mono" (fascia unica, tariff.mono) oppure
+  // "pun" (PUN di ogni ora, come nella bolletta a prezzo dinamico)
+  _hpCard(now, tmode = "bands") {
+    const mono = tmode === "mono", pun = tmode === "pun";
     this._loadForecast();
     const hpc = this._config.heat_pump || {};
     const hp = { ...HP_DEFAULT, ...hpc };
@@ -1319,7 +1436,8 @@ class CalorePanel extends HTMLElement {
       return Number.isNaN(n) ? null : n;
     };
     const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3), F0: val(tariff.mono) };
-    const priced = mono ? base.F0 != null : base.F1 != null && base.F2 != null && base.F3 != null;
+    const punMap = pun ? this._punHours(now) : null;
+    const priced = pun ? punMap.size > 0 : mono ? base.F0 != null : base.F1 != null && base.F2 != null && base.F3 != null;
     const fallback = { F1: 0.3, F2: 0.28, F3: 0.25, F0: 0.28 };
     // losses = perdite di rete in % applicate all'indice (lambda del contratto)
     const extra = val(tariff.extra) || 0, vat = val(tariff.vat) || 0, losses = val(tariff.losses) || 0;
@@ -1330,27 +1448,45 @@ class CalorePanel extends HTMLElement {
     const title = `<div class="head2"><div class="label">Costo del kWh ${mode === "cool" ? "frigorifero" : "termico"}</div>
       <div class="seg" role="group" aria-label="Tipo di tariffa">
         <button data-tariff="mono" class="${mono ? "on" : ""}">Mono oraria</button>
-        <button data-tariff="bands" class="${mono ? "" : "on"}">A fasce</button>
+        <button data-tariff="bands" class="${mono || pun ? "" : "on"}">A fasce</button>
+        <button data-tariff="pun" class="${pun ? "on" : ""}">PUN</button>
       </div></div>`;
     if (!wx) {
       return `<div class="card hp">${title}<div class="empty">${this._wx.at ? "Previsioni meteo non disponibili" : "Caricamento previsioni…"}</div></div>`;
     }
     const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
     const rows = wx.filter((r) => r.at >= d0 && r.at < new Date(d0.getTime() + 48 * 3600000)).slice(0, 48).map((r) => {
-      const b = mono ? "F0" : band(r.at), cop = hpCop(hp, r.temp, mode);
+      const cop = hpCop(hp, r.temp, mode);
+      if (pun) {
+        // prezzo dell'ora: stesso calcolo delle fasce, con il PUN di quell'ora
+        const raw = punMap.get(Math.floor(r.at.getTime() / 3600000) * 3600000);
+        const pr = raw == null ? null : (raw * (1 + losses / 100) + extra) * (1 + vat / 100);
+        return { ...r, band: "PUN", pun: raw, price: pr, cop, cost: pr == null ? null : pr / cop };
+      }
+      const b = mono ? "F0" : band(r.at);
       return { ...r, band: b, price: price[b], cop, cost: price[b] / cop };
     });
     if (!rows.length) return `<div class="card hp">${title}<div class="empty">Previsioni meteo non disponibili</div></div>`;
+    const known = rows.filter((r) => r.cost != null);
+    if (!known.length) {
+      const ent = this._punEntity();
+      return `<div class="card hp">${title}<div class="empty">Prezzi PUN orari non disponibili.<br>${ent ? `Nessun prezzo trovato in <i>${esc(ent)}</i>.` : "Indica l'entità del PUN orario in <i>tariff.pun</i>."}</div></div>`;
+    }
     const nowIdx = rows.findIndex((r) => r.at.getTime() === new Date(now).setMinutes(0, 0, 0));
-    const sel = this._hpSel != null && rows[this._hpSel] ? this._hpSel : nowIdx >= 0 ? nowIdx : 0;
+    const firstKnown = rows.findIndex((r) => r.cost != null);
+    let sel = this._hpSel != null && rows[this._hpSel] ? this._hpSel : nowIdx >= 0 ? nowIdx : 0;
+    if (rows[sel].cost == null) sel = nowIdx >= 0 && rows[nowIdx].cost != null ? nowIdx : firstKnown;
     const cur = rows[sel];
-    const ahead = rows.filter((r, i) => i >= Math.max(0, nowIdx));
-    const best = ahead.reduce((a, r) => (r.cost < a.cost ? r : a), ahead[0] || rows[0]);
+    const ahead = known.filter((r) => rows.indexOf(r) >= Math.max(0, nowIdx));
+    const best = (ahead.length ? ahead : known).reduce((a, r) => (r.cost < a.cost ? r : a));
+    const tomorrowKnown = rows.some((r, i) => i >= 24 && r.cost != null);
+    // il sensore dà solo l'ora corrente: mancano anche le prossime ore di oggi
+    const todayPartial = pun && rows.some((r, i) => i < 24 && i > nowIdx && r.cost == null);
 
     // grafico: barre = costo (c€/kWh) colorate per fascia, linea = temperatura esterna
     const W = 340, H = 170, L = 30, R = 28, T = 12, B = 24;
     const n = rows.length, slotW = (W - L - R) / n, bw = Math.max(2, slotW * 0.74);
-    const cmax = niceMax(Math.max(...rows.map((r) => r.cost * 100)) / 4) * 4;
+    const cmax = niceMax(Math.max(...known.map((r) => r.cost * 100)) / 4) * 4;
     const tmin = Math.floor(Math.min(...rows.map((r) => r.temp)) / 5) * 5, tmax = Math.ceil(Math.max(...rows.map((r) => r.temp)) / 5) * 5 || tmin + 5;
     const y = (v) => T + (1 - v / cmax) * (H - T - B);
     const yt = (t) => T + (1 - (t - tmin) / Math.max(1, tmax - tmin)) * (H - T - B);
@@ -1362,10 +1498,11 @@ class CalorePanel extends HTMLElement {
         `<text x="${W - R + 4}" y="${y(v) + 4}" style="fill:#7c5cc4">${fmt(t, Number.isInteger(t) ? 0 : 1)}°</text>`;
     }
     rows.forEach((r, i) => {
-      const x = L + slotW * i + (slotW - bw) / 2, y1 = y(r.cost * 100);
-      out += `<rect data-hp="${i}" x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${(H - B - y1).toFixed(1)}" rx="1" fill="${BAND_COLOR[r.band]}" opacity="${i < nowIdx ? 0.45 : 1}"${i === sel ? ' stroke="#0f1b3d" stroke-width="1.2"' : ""}><title>${r.at.getHours()}:00 · ${r.band} · ${fmt(r.cost * 100, 1)} c€/kWh · COP ${fmt(r.cop, 2)} · ${fmt(r.temp, 1)} °C</title></rect>`;
       const h = r.at.getHours();
       if (h % 6 === 0) out += `<text x="${(L + slotW * (i + 0.5)).toFixed(1)}" y="${H - 8}" text-anchor="middle">${String(h).padStart(2, "0")}</text>`;
+      if (r.cost == null) return; // prezzo non ancora pubblicato
+      const x = L + slotW * i + (slotW - bw) / 2, y1 = y(r.cost * 100);
+      out += `<rect data-hp="${i}" x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${(H - B - y1).toFixed(1)}" rx="1" fill="${BAND_COLOR[r.band]}" opacity="${i < nowIdx ? 0.45 : 1}"${i === sel ? ' stroke="#0f1b3d" stroke-width="1.2"' : ""}><title>${r.at.getHours()}:00 · ${r.band}${r.pun != null ? ` ${fmt(r.pun * 100, 1)} c€` : ""} · ${fmt(r.cost * 100, 1)} c€/kWh · COP ${fmt(r.cop, 2)} · ${fmt(r.temp, 1)} °C</title></rect>`;
     });
     const line = rows.map((r, i) => `${(L + slotW * (i + 0.5)).toFixed(1)},${yt(r.temp).toFixed(1)}`).join(" ");
     out += `<polyline points="${line}" fill="none" stroke="#7c5cc4" stroke-width="1.8" stroke-linejoin="round"/>`;
@@ -1390,10 +1527,12 @@ class CalorePanel extends HTMLElement {
       </div>
       <div class="small muted">c€ per kWh ${mode === "cool" ? "frigorifero" : "termico"} · <span style="color:#7c5cc4">temperatura °C</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
-      <div class="legend">${(mono ? ["F0"] : ["F1", "F2", "F3"]).map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
+      <div class="legend">${pun
+        ? `<span><i style="background:${BAND_COLOR.PUN}"></i>PUN orario: adesso ${cur.pun != null ? fmt(cur.pun * 100, 1) : "—"} c€ · da ${fmt(Math.min(...known.map((r) => r.pun)) * 100, 1)} a ${fmt(Math.max(...known.map((r) => r.pun)) * 100, 1)} c€</span>`
+        : (mono ? ["F0"] : ["F1", "F2", "F3"]).map((b) => `<span><i style="background:${BAND_COLOR[b]}"></i>${b} ${fmt(price[b] * 100, 1)} c€</span>`).join("")}</div>
       <div class="note">Ora più conveniente: <b>${bestWhen}</b>, ${fmt(best.cost * 100, 1)} c€/kWh (${best.band}, ${fmt(best.temp, 1)} °C).
         ${esc(hp.name)}, acqua a ${fmt(mode === "cool" ? hp.water_cool : hp.water_heat)} °C. Meteo: ${esc(this._wx.source || "")}.
-        ${priced ? (typeof tariff[mono ? "mono" : "f1"] === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : `<b>${mono ? "Prezzo mono orario" : "Prezzi delle fasce"} di esempio</b>: imposta ${mono ? "<i>tariff.mono</i>" : "<i>tariff.f1</i>, <i>f2</i>, <i>f3</i>"}.`} Tocca una barra per i dettagli.</div>
+        ${pun ? `Prezzi: PUN di ogni ora${extra || vat ? " più perdite, spread, oneri, accise e IVA" : ""}, come nella bolletta.${todayPartial ? ` <b>Il sensore ${esc(this._punEntity() || "")} non espone i prezzi delle prossime ore</b>: sono mostrate solo quelle già trascorse.` : tomorrowKnown ? "" : " <b>I prezzi di domani vengono pubblicati verso le 14</b>: fino ad allora il grafico mostra solo oggi."}` : priced ? (typeof tariff[mono ? "mono" : "f1"] === "string" ? `Prezzi: PUN da Home Assistant${extra || vat ? " più spread, oneri, accise e IVA" : ""}.` : "") : `<b>${mono ? "Prezzo mono orario" : "Prezzi delle fasce"} di esempio</b>: imposta ${mono ? "<i>tariff.mono</i>" : "<i>tariff.f1</i>, <i>f2</i>, <i>f3</i>"}.`} Tocca una barra per i dettagli.</div>
     </div>`;
   }
 
@@ -1476,7 +1615,7 @@ class CalorePanel extends HTMLElement {
       <div class="keys"><span><i style="background:#22c55e"></i>${icon("check")}Regolare</span><span><i style="background:#fbbf24"></i>${icon("battery")}Batteria scarica</span><span><i style="background:#b91c1c"></i>${icon("alert")}Errore</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px #c3cedb"></i>Non collegato</span></div>
       ${this._billCard(now)}
       ${this._perfCard(now)}
-      ${this._hpCard(now, this._tariffMode() === "mono")}
+      ${this._hpCard(now, this._tariffMode())}
       <div class="foot">Aggiornato alle ${time}${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
@@ -1642,6 +1781,8 @@ class CalorePanel extends HTMLElement {
       if (st) sig += `|${st.state}`;
     }
     const tf = this._config.tariff || {};
+    const punEnt = this._punEntity(), punSt = punEnt && this._hass && this._hass.states[punEnt];
+    if (punSt) sig += `|${punSt.state}|${punSt.last_updated}`;
     for (const k of ["f1", "f2", "f3", "mono", "extra", "vat", "losses"]) {
       const st = typeof tf[k] === "string" && this._hass && this._hass.states[tf[k]];
       if (st) sig += `|${st.state}`;

@@ -202,7 +202,12 @@ Opzioni utili in `config:`:
   con `mono: sensor.pun_mono_orario` si imposta il prezzo della tariffa mono
   oraria. Nel riquadro del costo un selettore fa scegliere tra "Mono oraria" e
   "A fasce" e viene mostrato un solo grafico; la scelta è ricordata sul
-  dispositivo di chi guarda, e `default: mono` (o `bands`) fissa quella iniziale;
+  dispositivo di chi guarda, e `default: mono` (o `bands`, `pun`) fissa quella
+  iniziale. Il terzo pulsante, "PUN", usa il prezzo di ogni singola ora, come
+  nelle bollette a prezzo dinamico: lo legge dagli attributi dell'entità del
+  PUN orario (`pun: sensor.xxx`; in mancanza prova `sensor.pun_orario_2` e
+  `sensor.pun_orario`). Finché i prezzi di domani non sono pubblicati, verso
+  le 14, il grafico mostra solo le barre di oggi;
 - `heat_pump:` per la temperatura dell'acqua prodotta dalla pompa di calore
   (`water_heat: 40`, `water_cool: 7`) e per forzare `mode: heat` o `mode: cool`;
   con `energy: sensor.xxx` (energia elettrica assorbita dalla pompa, in kWh)
