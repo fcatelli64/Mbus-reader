@@ -185,7 +185,13 @@ Opzioni utili in `config:`:
   per passare dal PUN al prezzo finale: `losses` (perdite di rete in %, il
   "lambda" del contratto), `extra` (€/kWh di spread, dispacciamento, rete, oneri
   e accise) e `vat` (IVA in %). Prezzo = (PUN × (1 + losses) + extra) × (1 + vat).
-  Le quote fisse e di potenza non dipendono dall'ora e restano fuori;
+  Le quote fisse e di potenza non dipendono dall'ora e restano fuori dal
+  grafico; entrano invece nel riquadro *Bolletta elettrica* della pagina
+  principale, che mostra l'importo maturato dal 1° del mese a questo momento,
+  senza proiezioni: energia consumata ai prezzi delle fasce, quota potenza sul
+  picco raggiunto e quote fisse, queste due in proporzione ai giorni trascorsi.
+  Si regolano con `fixed` (€/mese, predefinito 14.24) e `power_fee` (€/kW al
+  mese, predefinito 4.2667), IVA esclusa. Serve `heat_pump.energy`;
   con `mono: sensor.pun_mono_orario` si imposta il prezzo della tariffa mono
   oraria. Nel riquadro del costo un selettore fa scegliere tra "Mono oraria" e
   "A fasce" e viene mostrato un solo grafico; la scelta è ricordata sul

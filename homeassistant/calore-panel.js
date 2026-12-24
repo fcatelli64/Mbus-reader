@@ -243,6 +243,14 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .perf .warn{display:flex;gap:8px;align-items:flex-start;background:#fff4d6;box-shadow:inset 0 0 0 1.5px #f0bf45;border-radius:12px;padding:8px 10px;margin:6px 0;font-size:12.5px;line-height:1.35;color:#5b4300}
 .perf .warn .ic{width:20px;height:20px;color:#a16207;flex:none;margin-top:1px}
 .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.bill .tot{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px}
+.bill .tot .big{font-size:40px;margin:0}
+.bill .now{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 6px;text-align:center}
+.bill .now .k{font-size:12px;color:#55617a}
+.bill .now .v{font-size:19px;font-weight:800;white-space:nowrap}
+.bill .parts{display:flex;flex-wrap:wrap;gap:4px 14px;justify-content:center;font-size:13.5px;color:#55617a;border-top:1.5px solid #e3e9f1;padding-top:8px}
+.bill .parts b{color:#0f1b3d}
+.bill .note{font-size:12px;color:#7a869c;margin-top:6px;line-height:1.35}
 .row3 .mini{padding:12px 6px}.row3 .v{font-size:19px;font-weight:800;white-space:nowrap}.row3 .k{font-size:12.5px;color:#55617a}
 .elnow .ic{width:17px;height:17px;color:#3b82d6}
 .elnow b{color:#0f1b3d}
@@ -287,6 +295,7 @@ class CalorePanel extends HTMLElement {
     this._perfSel = this._saved("perf") || "day";
     this._perfOff = 0;
     this._elp = {};
+    this._bill = {};
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
@@ -1145,6 +1154,92 @@ class CalorePanel extends HTMLElement {
       <div class="foot">Valore pieno del contatore, carichi fissi compresi${this._demo ? " · Dati di esempio" : ""}</div>`;
   }
 
+  // ---- bolletta elettrica del mese in corso, fino a questo momento
+  // kWh prelevati dall'inizio del mese, suddivisi per fascia
+  async _loadBill() {
+    const s = this._bill;
+    if (s.loading || (s.at && Date.now() - s.at < 600000)) return;
+    const eEl = (this._config.heat_pump || {}).energy;
+    if (!this._demo && (!eEl || !this._hass)) return;
+    s.loading = true;
+    try {
+      const now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const kwh = { F1: 0, F2: 0, F3: 0 };
+      let first = null;
+      if (this._demo) {
+        const days = (now - start) / 86400000;
+        kwh.F1 = 11.5 * days; kwh.F2 = 8.4 * days; kwh.F3 = 8.6 * days;
+        first = start;
+      } else {
+        const res = await this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: start.toISOString(),
+          statistic_ids: [eEl], period: "hour", types: ["change"], units: { energy: "kWh" },
+        });
+        for (const r of res[eEl] || []) {
+          const at = new Date(r.start);
+          if (first == null) first = at;
+          kwh[band(at)] += Math.max(0, r.change || 0);
+        }
+      }
+      s.data = { kwh, first, month: start.getMonth() };
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: consumi per la bolletta non disponibili", err);
+      s.at = Date.now() - 540000;
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  // Elementi essenziali della bolletta maturata finora, senza proiezioni:
+  // energia consumata ai prezzi delle fasce, quota potenza sul picco raggiunto
+  // e quote fisse, queste ultime in proporzione ai giorni trascorsi.
+  _billCard(now) {
+    const hpc = this._config.heat_pump || {}, tariff = this._config.tariff || {};
+    const month = now.toLocaleDateString("it-IT", { month: "long" });
+    const head = `<div class="head2"><div class="label">Bolletta elettrica · ${month}</div>
+      <div class="small muted">fino a oggi</div></div>`;
+    if (!this._demo && !hpc.energy) return "";
+    this._loadBill();
+    const d = this._bill.data;
+    if (!d || d.month !== now.getMonth()) return `<div class="card hp bill">${head}<div class="empty">Caricamento…</div></div>`;
+    const val = (v) => {
+      if (typeof v === "number") return v;
+      const st = typeof v === "string" && this._hass ? this._hass.states[v] : null;
+      const n = st ? parseFloat(st.state) : NaN;
+      return Number.isNaN(n) ? null : n;
+    };
+    // stessi prezzi del grafico del costo: (PUN × (1 + perdite) + extra) × (1 + IVA)
+    const base = { F1: val(tariff.f1), F2: val(tariff.f2), F3: val(tariff.f3) };
+    const priced = base.F1 != null && base.F2 != null && base.F3 != null;
+    const fallback = { F1: 0.3, F2: 0.28, F3: 0.25 };
+    const extra = val(tariff.extra) || 0, vat = (val(tariff.vat) || 0) / 100, losses = (val(tariff.losses) || 0) / 100;
+    const price = (b) => ((base[b] ?? fallback[b]) * (1 + losses) + extra) * (1 + vat);
+    const kwh = d.kwh.F1 + d.kwh.F2 + d.kwh.F3;
+    const energy = ["F1", "F2", "F3"].reduce((t, b) => t + d.kwh[b] * price(b), 0);
+    // quote mensili: maturano in proporzione ai giorni trascorsi nel mese
+    const start = new Date(now.getFullYear(), now.getMonth(), 1), end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const share = Math.min(1, (now - start) / (end - start));
+    const fixedFee = val(tariff.fixed) ?? 14.24;      // €/mese: vendita + rete + oneri
+    const powerFee = val(tariff.power_fee) ?? 4.2667; // €/kW al mese sul picco del quarto d'ora
+    const peak = this._demo ? 9.8 : this._kw(hpc.peak);
+    const fixed = fixedFee * share * (1 + vat);
+    const power = peak != null ? powerFee * peak * share * (1 + vat) : null;
+    const total = energy + fixed + (power || 0);
+    const firstDay = d.first && d.first.getDate() > 1 ? d.first : null;
+    return `<div class="card hp bill">${head}
+      <div class="tot"><div class="big">${fmt(total, 2)} €</div><div class="muted">IVA inclusa</div></div>
+      <div class="now">
+        <div><div class="k">Consumo</div><div class="v">${fmt(kwh, kwh < 100 ? 1 : 0)} kWh</div></div>
+        <div><div class="k">Costo medio al kWh</div><div class="v">${kwh >= 1 ? `${fmt(total / kwh, 3)} €` : "—"}</div></div>
+        <div><div class="k">Picco del mese</div><div class="v">${peak != null ? `${fmt(peak, 1)} kW` : "—"}</div></div>
+      </div>
+      <div class="parts"><span>Energia <b>${fmt(energy, 2)} €</b></span><span>Potenza <b>${power != null ? `${fmt(power, 2)} €` : "—"}</b></span><span>Quote fisse <b>${fmt(fixed, 2)} €</b></span></div>
+      <div class="note">Importo maturato dal 1° del mese a questo momento, senza proiezioni. Quota potenza e quote fisse sono contate per i ${fmt(share * 100)}% del mese già trascorso.${firstDay ? ` <b>Consumi disponibili solo dal ${firstDay.getDate()} ${MONTHS[firstDay.getMonth()]}</b>: l'energia dei giorni precedenti non è compresa.` : ""}${priced ? "" : " <b>Prezzi delle fasce di esempio</b>: imposta <i>tariff.f1</i>, <i>f2</i>, <i>f3</i>."}${this._demo ? " Dati di esempio." : ""}</div>
+    </div>`;
+  }
+
   _hpMode(now) {
     const forced = (this._config.heat_pump || {}).mode;
     if (forced === "heat" || forced === "cool") return forced;
@@ -1325,6 +1420,7 @@ class CalorePanel extends HTMLElement {
       <h2>${esc(cfg.group_title || "Condomini")}</h2>
       <div class="tiles">${tiles.join("")}</div>
       <div class="keys"><span><i style="background:#22c55e"></i>${icon("check")}Regolare</span><span><i style="background:#fbbf24"></i>${icon("battery")}Batteria scarica</span><span><i style="background:#b91c1c"></i>${icon("alert")}Errore</span><span><i style="background:#fff;box-shadow:inset 0 0 0 1px #c3cedb"></i>Non collegato</span></div>
+      ${this._billCard(now)}
       ${this._perfCard(now)}
       ${this._hpCard(now, this._tariffMode() === "mono")}
       <div class="foot">Aggiornato alle ${time}${this._demo ? " · Dati di esempio" : ""}</div>`;
