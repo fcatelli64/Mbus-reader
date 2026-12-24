@@ -1313,7 +1313,8 @@ class CalorePanel extends HTMLElement {
   }
 
   // Prezzi orari letti dagli attributi di un'entità. Le integrazioni li
-  // espongono in modi diversi: elenchi "oggi"/"domani" (o today/tomorrow),
+  // espongono in modi diversi: un attributo per ora con la data come nome
+  // (sensor.pun_orario), elenchi "oggi"/"domani" (o today/tomorrow),
   // elenchi di oggetti con ora e prezzo, oppure un attributo per ogni ora
   // (es. oggi_h_08, domani_h_17). Restituisce Map: inizio dell'ora -> prezzo.
   _punFromAttrs(attrs, now) {
@@ -1336,6 +1337,13 @@ class CalorePanel extends HTMLElement {
       } else put(hourOf(base, i), it);
     });
     for (const [k, v] of Object.entries(attrs || {})) {
+      // un attributo per ogni ora, con la data come nome:
+      // '2026-12-24 08:00:00+01:00': 0.228 (vuoto finché il prezzo non è pubblicato)
+      if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(k)) {
+        const at = new Date(k.replace(" ", "T"));
+        if (!Number.isNaN(at.getTime())) put(at, v);
+        continue;
+      }
       const key = k.toLowerCase();
       const tomorrow = /tomorrow|domani/.test(key), today = /today|oggi/.test(key);
       if (Array.isArray(v)) {
