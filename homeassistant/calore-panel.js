@@ -1192,6 +1192,58 @@ class CalorePanel extends HTMLElement {
     }
   }
 
+  // Entità del calcolo della bolletta fatto in Home Assistant (sensori "pdc_").
+  // Si possono cambiare con la sezione bill: della configurazione.
+  _billIds() {
+    return {
+      total: "sensor.pdc_totale_bolletta", kwh: "sensor.pdc_contatore_mese",
+      sale: "sensor.pdc_vendita_consumi", grid: "sensor.pdc_rete_consumi",
+      power: "sensor.pdc_quota_potenza", fixed: "sensor.pdc_quota_fissa",
+      excise: "sensor.pdc_accise", vat: "sensor.pdc_iva_bolletta",
+      previous: "sensor.pdc_totale_mese_precedente",
+      ...(this._config.bill || {}),
+    };
+  }
+
+  // Sezione costruita sui sensori della bolletta: solo gli elementi essenziali,
+  // i dettagli delle singole voci restano nella plancia dedicata.
+  _billFromSensors(head) {
+    const ids = this._billIds(), hs = (this._hass && this._hass.states) || {};
+    const st = (k) => hs[ids[k]];
+    const num = (k) => {
+      const v = st(k) ? parseFloat(st(k).state) : NaN;
+      return Number.isNaN(v) ? null : v;
+    };
+    const attr = (k, a) => {
+      const v = st(k) ? parseFloat(st(k).attributes[a]) : NaN;
+      return Number.isNaN(v) ? null : v;
+    };
+    if (this._demo || !st("total")) return null;
+    const total = num("total");
+    if (total == null) {
+      return `<div class="card hp bill">${head}<div class="empty">In attesa della prima lettura del calcolo della bolletta</div></div>`;
+    }
+    const kwh = num("kwh"), peak = attr("power", "kw");
+    const sum = (...v) => (v.every((x) => x == null) ? null : v.reduce((t, x) => t + (x || 0), 0));
+    const euro = (v) => (v == null ? "—" : `${fmt(v, 2)} €`);
+    const use = sum(num("sale"), num("grid")), taxes = sum(num("excise"), num("vat"));
+    const est = attr("kwh", "kwh_stimati");
+    const prev = num("previous"), prevMonth = st("previous") ? st("previous").attributes.mese : null;
+    const notes = [];
+    if (est > 0) notes.push(`${fmt(est)} kWh del mese sono precedenti all'avvio del calcolo: il loro costo è stimato.`);
+    if (prev != null) notes.push(`Mese precedente${prevMonth ? ` (${esc(prevMonth)})` : ""}: <b>${fmt(prev, 2)} €</b>.`);
+    return `<div class="card hp bill">${head}
+      <div class="tot"><div class="big">${fmt(total, 2)} €</div><div class="muted">IVA inclusa</div></div>
+      <div class="now">
+        <div><div class="k">Consumo</div><div class="v">${kwh == null ? "—" : `${fmt(kwh, kwh < 100 ? 1 : 0)} kWh`}</div></div>
+        <div><div class="k">Costo al kWh</div><div class="v">${kwh >= 1 ? `${fmt(total / kwh, 3)} €` : "—"}</div></div>
+        <div><div class="k">Picco del mese</div><div class="v">${peak == null ? "—" : `${fmt(peak, 1)} kW`}</div></div>
+      </div>
+      <div class="parts"><span>Consumi <b>${euro(use)}</b></span><span>Potenza <b>${euro(num("power"))}</b></span><span>Quote fisse <b>${euro(num("fixed"))}</b></span><span>Accise e IVA <b>${euro(taxes)}</b></span></div>
+      ${notes.length ? `<div class="note">${notes.join(" ")}</div>` : ""}
+    </div>`;
+  }
+
   // Elementi essenziali della bolletta maturata finora, senza proiezioni:
   // energia consumata ai prezzi delle fasce, quota potenza sul picco raggiunto
   // e quote fisse, queste ultime in proporzione ai giorni trascorsi.
@@ -1200,6 +1252,8 @@ class CalorePanel extends HTMLElement {
     const month = now.toLocaleDateString("it-IT", { month: "long" });
     const head = `<div class="head2"><div class="label">Bolletta elettrica · ${month}</div>
       <div class="small muted">fino a oggi</div></div>`;
+    const fromSensors = this._billFromSensors(head);
+    if (fromSensors) return fromSensors;
     if (!this._demo && !hpc.energy) return "";
     this._loadBill();
     const d = this._bill.data;
@@ -1232,11 +1286,11 @@ class CalorePanel extends HTMLElement {
       <div class="tot"><div class="big">${fmt(total, 2)} €</div><div class="muted">IVA inclusa</div></div>
       <div class="now">
         <div><div class="k">Consumo</div><div class="v">${fmt(kwh, kwh < 100 ? 1 : 0)} kWh</div></div>
-        <div><div class="k">Costo medio al kWh</div><div class="v">${kwh >= 1 ? `${fmt(total / kwh, 3)} €` : "—"}</div></div>
+        <div><div class="k">Costo al kWh</div><div class="v">${kwh >= 1 ? `${fmt(total / kwh, 3)} €` : "—"}</div></div>
         <div><div class="k">Picco del mese</div><div class="v">${peak != null ? `${fmt(peak, 1)} kW` : "—"}</div></div>
       </div>
       <div class="parts"><span>Energia <b>${fmt(energy, 2)} €</b></span><span>Potenza <b>${power != null ? `${fmt(power, 2)} €` : "—"}</b></span><span>Quote fisse <b>${fmt(fixed, 2)} €</b></span></div>
-      <div class="note">Importo maturato dal 1° del mese a questo momento, senza proiezioni. Quota potenza e quote fisse sono contate per i ${fmt(share * 100)}% del mese già trascorso.${firstDay ? ` <b>Consumi disponibili solo dal ${firstDay.getDate()} ${MONTHS[firstDay.getMonth()]}</b>: l'energia dei giorni precedenti non è compresa.` : ""}${priced ? "" : " <b>Prezzi delle fasce di esempio</b>: imposta <i>tariff.f1</i>, <i>f2</i>, <i>f3</i>."}${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note"><b>Stima del pannello</b>, in assenza dei sensori del calcolo della bolletta. Importo maturato dal 1° del mese a questo momento, senza proiezioni. Quota potenza e quote fisse sono contate per i ${fmt(share * 100)}% del mese già trascorso.${firstDay ? ` <b>Consumi disponibili solo dal ${firstDay.getDate()} ${MONTHS[firstDay.getMonth()]}</b>: l'energia dei giorni precedenti non è compresa.` : ""}${priced ? "" : " <b>Prezzi delle fasce di esempio</b>: imposta <i>tariff.f1</i>, <i>f2</i>, <i>f3</i>."}${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 
@@ -1577,6 +1631,10 @@ class CalorePanel extends HTMLElement {
         const st = id && this._hass.states[id];
         sig += `|${st ? st.state + st.last_updated : ""}`;
       }
+    }
+    for (const id of Object.values(this._billIds())) {
+      const bs = this._hass && this._hass.states[id];
+      if (bs) sig += `|${bs.state}`;
     }
     const hpCfg = this._config.heat_pump || {};
     for (const k of ["power", "peak"]) {
