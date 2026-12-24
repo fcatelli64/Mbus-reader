@@ -243,6 +243,13 @@ h2{font-size:21px;margin:4px 4px -2px;font-weight:800}
 .perf .warn{display:flex;gap:8px;align-items:flex-start;background:#fff4d6;box-shadow:inset 0 0 0 1.5px #f0bf45;border-radius:12px;padding:8px 10px;margin:6px 0;font-size:12.5px;line-height:1.35;color:#5b4300}
 .perf .warn .ic{width:20px;height:20px;color:#a16207;flex:none;margin-top:1px}
 .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.cost .hint{display:flex;gap:8px;align-items:flex-start;border-radius:12px;padding:8px 10px;margin-top:10px;font-size:13.5px;line-height:1.35}
+.cost .hint .ic{width:20px;height:20px;flex:none;margin-top:1px}
+.cost .hint.good{background:#e8f8ee;color:#14532d}.cost .hint.good .ic{color:#15803d}
+.cost .hint.bad{background:#fff4d6;color:#5b4300}.cost .hint.bad .ic{color:#a16207}
+.cost .hint.same{background:#eef4fb;color:#33415c}.cost .hint.same .ic{color:#3d6f9e}
+.cost .note{font-size:12px;color:#7a869c;margin-top:8px;line-height:1.35}
+.cost .energy .v{font-size:21px}
 .bill .tot{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:2px}
 .bill .tot .big{font-size:40px;margin:0}
 .bill .now{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:10px 0 6px;text-align:center}
@@ -297,6 +304,7 @@ class CalorePanel extends HTMLElement {
     this._elp = {};
     this._bill = {};
     this._pun = {};
+    this._cost = {};
     this._demo = new URLSearchParams(window.location.search).has("demo");
     this._root.addEventListener("click", (ev) => {
       const yr = ev.target.closest("[data-year]");
@@ -953,23 +961,12 @@ class CalorePanel extends HTMLElement {
     if (!(totEl > 0)) {
       return `<div class="card hp perf">${head}<div class="empty">Nessun consumo elettrico registrato ${periodName}</div></div>`;
     }
-    // Linea del rendimento.
-    // 24 ore: media mobile, ogni punto è calore ÷ elettricità delle 24 ore che
-    //   lo precedono, così accumulo e cicli di accensione non la falsano.
-    // 30 giorni / anno: rendimento di ciascun giorno / mese.
-    let cop;
-    if (view === "hour") {
-      const el = [...d.lead.el, ...d.el], th = [...d.lead.th, ...d.th], kn = [...d.lead.known, ...d.known];
-      cop = d.slots.map((t, i) => {
-        if (t > now) return null;
-        let e = 0, h = 0, n = 0;
-        for (let k = i + 1; k <= i + 24; k++) if (kn[k]) { e += el[k]; h += th[k]; n++; }
-        return n >= 6 && e >= 2 ? h / e : null;
-      });
-    } else {
-      const minEl = view === "day" ? 1 : 10;
-      cop = d.el.map((e, i) => (i >= first && e >= minEl ? d.th[i] / e : null));
-    }
+    // Linea del rendimento: quello di ciascun intervallo (ora, giorno o mese).
+    // Nella vista 24 ore ogni punto è il rendimento di quell'ora: con
+    // l'accumulo può oscillare molto, e il valore di riferimento resta il
+    // "Rendimento medio" in alto, calcolato su tutte le 24 ore.
+    const minEl = view === "hour" ? 0.2 : view === "day" ? 1 : 10;
+    const cop = d.el.map((e, i) => (i >= first && d.slots[i] <= now && e >= minEl ? d.th[i] / e : null));
     // picco di potenza media sul quarto d'ora nel mese (quota potenza in bolletta)
     const peakId = (this._config.heat_pump || {}).peak;
     const peak = this._demo ? 9.8 : this._kw(peakId);
@@ -1014,7 +1011,7 @@ class CalorePanel extends HTMLElement {
       out += `<circle cx="${cx}" cy="${cy}" r="${view === "hour" ? 2.2 : 2}" fill="${C_COP}"/>`;
     });
     flush();
-    const lineName = view === "hour" ? "media mobile 24 ore" : view === "day" ? "di ogni giorno" : "di ogni mese";
+    const lineName = view === "hour" ? "di ogni ora" : view === "day" ? "di ogni giorno" : "di ogni mese";
     const startNote = first > 0 && first < d.slots.length
       ? ` Dati elettrici disponibili da ${view === "hour" ? `le ${d.win.name(d.slots[first])}` : d.win.name(d.slots[first])}: totali e rendimento medio partono da lì.` : "";
     const baseLoad = parseFloat((this._config.heat_pump || {}).base_load);
@@ -1022,14 +1019,14 @@ class CalorePanel extends HTMLElement {
       <div class="now">
         <div><div class="k">Consumo elettrico</div><div class="v">${fmt(totEl, totEl < 100 ? 1 : 0)} kWh</div></div>
         <div><div class="k">Energia termica</div><div class="v">${fmt(totTh, totTh < 100 ? 1 : 0)} kWh</div></div>
-        <div><div class="k">Rendimento medio</div><div class="v" style="color:${C_COP}">${totEl >= 1 && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
+        <div><div class="k">Rendimento medio${view === "hour" ? " 24 ore" : ""}</div><div class="v" style="color:${C_COP}">${totEl >= 1 && totTh > 0 ? fmt(totTh / totEl, 2) : "—"}</div></div>
       </div>
       ${peakLine}
       ${warn}
       <div class="small muted"><span style="color:${C_EL}">kWh elettrici (scala a sinistra)</span> · <span style="color:${C_COP}">rendimento ${lineName} (scala a destra)</span></div>
       <svg class="chart" viewBox="0 0 ${W} ${H}">${out}</svg>
       <div class="legend"><span><i style="background:${C_EL}"></i>Consumo elettrico</span><span><i style="background:${C_COP};height:3px;vertical-align:3px"></i>Rendimento</span></div>
-      <div class="note">Rendimento = energia termica misurata da ${d.sending} contabilizzatori su ${this._meters.length} ÷ energia elettrica della pompa di calore e dei circolatori. ${view === "hour" ? "Ogni punto della linea è il rendimento delle 24 ore che lo precedono (media mobile), così l'accumulo non lo falsa." : `La linea è il rendimento ${lineName}.`}${startNote}${baseLoad > 0 ? ` Tolti ${fmt(baseLoad)} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
+      <div class="note">Rendimento = energia termica misurata da ${d.sending} contabilizzatori su ${this._meters.length} ÷ energia elettrica della pompa di calore e dei circolatori. ${view === "hour" ? "La linea è il rendimento di ogni singola ora: con l'accumulo può oscillare molto, perché il calore prelevato in un'ora non coincide con quello prodotto. Il rendimento medio in alto è calcolato su tutte le 24 ore." : `La linea è il rendimento ${lineName}.`}${startNote}${baseLoad > 0 ? ` Tolti ${fmt(baseLoad)} W di carichi fissi estranei all'impianto.` : ""}${this._demo ? " Dati di esempio." : ""}</div>
     </div>`;
   }
 
@@ -1153,6 +1150,143 @@ class CalorePanel extends HTMLElement {
       <div class="card"><div class="label">Potenza assorbita</div>${body}</div>
       ${pk != null ? `<div class="card"><div class="small muted">Picco del mese nel quarto d'ora: <b>${fmt(pk, 2)} kW</b>${pkAt && pkAt !== "None" ? ` (${esc(pkAt)})` : ""}. È il valore su cui si calcola la quota potenza.</div></div>` : ""}
       <div class="foot">Valore pieno del contatore, carichi fissi compresi${this._demo ? " · Dati di esempio" : ""}</div>`;
+  }
+
+  // ---- costo del calore per ciascun condomino, dal 1° del mese
+  // temperatura esterna ora per ora del mese in corso (Open-Meteo)
+  async _pastTemps(now) {
+    const c = (this._hass && this._hass.config) || {};
+    const lat = this._config.latitude ?? c.latitude, lon = this._config.longitude ?? c.longitude;
+    if (lat == null || lon == null) throw new Error("posizione non disponibile");
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+      `&hourly=temperature_2m&past_days=${now.getDate()}&forecast_days=1&timezone=auto`);
+    if (!r.ok) throw new Error(`Open-Meteo ${r.status}`);
+    const j = await r.json(), out = new Map();
+    j.hourly.time.forEach((t, i) => {
+      const [d, h] = t.split("T");
+      const [y, mo, da] = d.split("-").map(Number);
+      const v = j.hourly.temperature_2m[i];
+      if (v != null) out.set(new Date(y, mo - 1, da, parseInt(h, 10)).getTime(), v);
+    });
+    return out;
+  }
+
+  // Per ogni contabilizzatore: kWh del mese e loro costo ora per ora, cioè
+  // kWh × prezzo dell'energia in quell'ora ÷ rendimento stimato in quell'ora
+  // (dalla temperatura esterna). Chi consuma nelle ore più calde, o con
+  // l'energia meno cara, paga meno per ogni kWh.
+  async _loadCost() {
+    const s = this._cost;
+    if (s.loading || (s.at && Date.now() - s.at < 900000)) return;
+    if (!this._demo && !this._hass) return;
+    s.loading = true;
+    try {
+      const now = new Date(), H = 3600000;
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      const per = {};
+      let allK = 0, allC = 0;
+      if (this._demo) {
+        this._meters.forEach((m, i) => {
+          const kwh = 310 + i * 55, each = 0.094 + 0.006 * Math.sin(i * 1.7);
+          per[m.id] = { kwh, cost: kwh * each };
+          allK += kwh; allC += kwh * each;
+        });
+      } else {
+        const hp = { ...HP_DEFAULT, ...(this._config.heat_pump || {}) }, tariff = this._config.tariff || {};
+        const val = (v) => {
+          if (typeof v === "number") return v;
+          const st = typeof v === "string" ? this._hass.states[v] : null;
+          const n = st ? parseFloat(st.state) : NaN;
+          return Number.isNaN(n) ? null : n;
+        };
+        const extra = val(tariff.extra) || 0, vat = (val(tariff.vat) || 0) / 100, losses = (val(tariff.losses) || 0) / 100;
+        const bandBase = { F1: val(tariff.f1) ?? 0.3, F2: val(tariff.f2) ?? 0.28, F3: val(tariff.f3) ?? 0.25 };
+        const list = this._meters.map((m) => [m, this._entity(m, "energy"), this._entity(m, "cooling")]);
+        const stats = (ids, types, units) => this._hass.callWS({
+          type: "recorder/statistics_during_period", start_time: start.toISOString(),
+          statistic_ids: ids, period: "hour", types, ...(units ? { units } : {}),
+        });
+        const punEnt = this._punEntity();
+        const [res, punRes, temps] = await Promise.all([
+          stats(list.flatMap(([, a, b]) => [a, b]).filter(Boolean), ["change"], { energy: "kWh" }),
+          punEnt ? stats([punEnt], ["mean"]).catch(() => ({})) : {},
+          this._pastTemps(now),
+        ]);
+        // PUN di ogni ora: storico del sensore, più le ore di oggi dai suoi attributi
+        const pun = new Map();
+        for (const r of (punEnt && punRes[punEnt]) || []) if (r.mean != null) pun.set(Math.floor(new Date(r.start).getTime() / H) * H, r.mean);
+        if (punEnt && this._hass.states[punEnt]) for (const [t, v] of this._punFromAttrs(this._hass.states[punEnt].attributes, now)) pun.set(t, v);
+        const sorted = [...pun.values()].sort((a, b) => a - b);
+        const scale = sorted.length && sorted[Math.floor(sorted.length / 2)] > 5 ? 0.001 : 1; // €/MWh
+        let lastT = null;
+        const tempAt = (t) => { if (temps.has(t)) lastT = temps.get(t); return lastT; };
+        const priceAt = (t) => {
+          const p0 = pun.has(t) ? pun.get(t) * scale : bandBase[band(new Date(t))];
+          return (p0 * (1 + losses) + extra) * (1 + vat);
+        };
+        let withPun = 0, hours = 0;
+        for (const [m, eHeat, eCool] of list) {
+          let kwh = 0, cost = 0;
+          for (const [ent, mode] of [[eHeat, "heat"], [eCool, "cool"]]) {
+            for (const r of (ent && res[ent]) || []) {
+              const k = Math.max(0, r.change || 0);
+              if (!(k > 0)) continue;
+              const t = Math.floor(new Date(r.start).getTime() / H) * H, air = tempAt(t);
+              if (air == null) continue;
+              kwh += k; cost += (k * priceAt(t)) / hpCop(hp, air, mode);
+              hours++; if (pun.has(t)) withPun++;
+            }
+          }
+          per[m.id] = { kwh, cost };
+          allK += kwh; allC += cost;
+        }
+        s.punShare = hours ? withPun / hours : 0;
+      }
+      s.data = { per, allK, allC, month: now.getMonth() };
+      s.error = null;
+      s.at = Date.now();
+    } catch (err) {
+      console.error("calore-panel: costo per contabilizzatore non disponibile", err);
+      s.error = String(err && err.message ? err.message : err);
+      s.at = Date.now() - 840000;
+    } finally {
+      s.loading = false;
+      this._update(true);
+    }
+  }
+
+  _costCard(m, now) {
+    this._loadCost();
+    const month = now.toLocaleDateString("it-IT", { month: "long" });
+    const head = `<div class="label">Costo stimato · ${month}</div><div class="muted">Dal 1° del mese a oggi, IVA inclusa</div>`;
+    const d = this._cost.data;
+    if (!d || d.month !== now.getMonth()) {
+      return `<div class="card cost">${head}<div class="empty">${this._cost.error ? "Stima non disponibile: temperature o consumi orari non raggiungibili" : "Caricamento…"}</div></div>`;
+    }
+    const me = d.per[m.id];
+    if (!me || !(me.kwh > 0)) return `<div class="card cost">${head}<div class="empty">Nessun consumo registrato questo mese</div></div>`;
+    const own = me.cost / me.kwh, avg = d.allK > 0 ? d.allC / d.allK : null;
+    // quota della bolletta: totale ÷ calore di tutti × il proprio consumo
+    const ids = this._billIds(), bst = this._hass && this._hass.states[ids.total];
+    const billTot = this._demo ? 374.4 : bst ? parseFloat(bst.state) : NaN;
+    const hasBill = !Number.isNaN(billTot) && d.allK > 0;
+    const billEach = hasBill ? billTot / d.allK : null;
+    const diff = avg ? (own / avg - 1) * 100 : 0;
+    const cls = Math.abs(diff) < 1 ? "same" : diff < 0 ? "good" : "bad";
+    const hint = {
+      same: `${icon("check")}<div>Le tue ore di consumo costano quanto la media del condominio.</div>`,
+      good: `${icon("check")}<div>Consumi nelle ore più convenienti: ogni kWh ti costa il <b>${fmt(-diff, 1)}% in meno</b> della media del condominio (${fmt(avg * 100, 1)} c€/kWh).</div>`,
+      bad: `${icon("alert")}<div>Ogni kWh ti costa il <b>${fmt(diff, 1)}% in più</b> della media del condominio (${fmt(avg * 100, 1)} c€/kWh). Costa meno scaldare nelle ore più calde o quando l'energia è meno cara: vedi il grafico "Costo del kWh termico" nella pagina iniziale.</div>`,
+    }[cls];
+    const sending = this._meters.filter((x) => d.per[x.id] && d.per[x.id].kwh > 0).length;
+    return `<div class="card cost">${head}
+      <div class="energy ${hasBill ? "" : "one"}">
+        <div><span class="heat">${icon("bolt")}</span><div><div class="muted">Sulle tue ore di consumo</div><div class="v">${fmt(me.cost, 2)} €</div><div class="small muted">${fmt(own * 100, 1)} c€/kWh</div></div></div>
+        ${hasBill ? `<div><span class="cool">${icon("building")}</span><div><div class="muted">Quota della bolletta</div><div class="v">${fmt(billEach * me.kwh, 2)} €</div><div class="small muted">${fmt(billEach * 100, 1)} c€/kWh</div></div></div>` : ""}
+      </div>
+      <div class="hint ${cls}">${hint}</div>
+      <div class="note"><b>Sulle tue ore di consumo</b>: ogni kWh di calore è valutato al prezzo dell'energia di quell'ora diviso il rendimento della pompa di calore a quella temperatura esterna.${hasBill ? ` <b>Quota della bolletta</b>: totale della bolletta elettrica diviso il calore di tutti i contabilizzatori, per i tuoi ${fmt(me.kwh)} kWh; comprende quote fisse e potenza${sending < this._meters.length ? `, ed è calcolata sui soli ${sending} contabilizzatori che trasmettono` : ""}.` : ""} Sono stime indicative, non una ripartizione.${this._demo ? " Dati di esempio." : ""}</div>
+    </div>`;
   }
 
   // ---- bolletta elettrica del mese in corso, fino a questo momento
@@ -1694,6 +1828,7 @@ class CalorePanel extends HTMLElement {
           <div><span class="heat">${icon("heat")}</span><div><div class="muted">Riscaldamento</div><div class="v">${fmt(energy)} kWh</div></div></div>
           ${hasCool ? `<div><span class="cool">${icon("snow")}</span><div><div class="muted">Raffrescamento</div><div class="v">${fmt(cooling)} kWh</div></div></div>` : ""}
         </div></div>
+      ${this._costCard(m, now)}
       <div class="card"><div class="label">Acqua · ${now.toLocaleDateString("it-IT", { month: "long" })}</div>
         <div class="muted">Consumo del mese e lettura del contatore</div>
         <div class="energy">

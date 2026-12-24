@@ -214,7 +214,7 @@ Opzioni utili in `config:`:
   compare il grafico *Rendimento e consumo elettrico*: barre con i kWh
   elettrici e linea con il rendimento reale, cioè l'energia termica misurata da
   tutti i contabilizzatori divisa per quella elettrica. Tre periodi: 24 ore
-  (linea in media mobile sulle 24 ore, per non risentire dell'accumulo),
+  (linea con il rendimento di ogni ora; il valore medio in alto è sulle 24 ore),
   30 giorni e anno, con le frecce per scorrere giorni, mesi e anni passati.
   Se qualche contabilizzatore non ha trasmesso per tutto il periodo, un avviso
   segnala che il rendimento è sottostimato; con `power: sensor.xxx` (potenza elettrica assorbita)
@@ -229,6 +229,14 @@ Opzioni utili in `config:`:
   scale e simili), così il rendimento riguarda solo pompa di calore e circolatori;
 - `latitude`/`longitude` per le previsioni meteo, se diverse dalla posizione di
   Home Assistant.
+
+Nella pagina di ogni condomino, il riquadro *Costo stimato* confronta due
+valori per il mese in corso. Il primo valuta ogni kWh di calore al prezzo
+dell'energia di quell'ora diviso il rendimento della pompa di calore a quella
+temperatura esterna (storico orario del PUN e temperature da Open-Meteo), e
+dice se le proprie ore di consumo costano più o meno della media del
+condominio. Il secondo è la quota della bolletta elettrica in proporzione al
+calore consumato. Sono stime indicative, non una ripartizione delle spese.
 
 Sotto i riquadri dei condomini, il grafico *Costo del kWh termico* mostra ora
 per ora, per oggi e domani, quanto costa un kWh di calore (o di freddo) prodotto
